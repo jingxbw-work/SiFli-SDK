@@ -78,6 +78,77 @@ __ROM_USED void rt_thread_inited_sethook(void (*hook)(rt_thread_t thread))
 
 #endif
 
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+RT_WEAK void rt_thread_mem_context_post_change(void)
+{
+}
+
+RT_WEAK void rt_thread_mem_context_invoke(rt_thread_t thread, void (*callback)(rt_thread_t))
+{
+    callback(thread);
+}
+
+RT_WEAK void rt_thread_mem_context_changed(rt_thread_t thread,
+                                          enum rt_thread_mem_context_reason reason,
+                                          rt_uint32_t old_context,
+                                          rt_uint32_t new_context)
+{
+    (void)thread;
+    (void)reason;
+    (void)old_context;
+    (void)new_context;
+}
+
+rt_uint32_t rt_thread_mem_context_get(rt_thread_t thread)
+{
+    if (!thread)
+        thread = rt_thread_self();
+    return thread ? thread->mem_context : 0;
+}
+RTM_EXPORT(rt_thread_mem_context_get);
+
+rt_err_t rt_thread_mem_context_set(rt_thread_t thread, rt_uint32_t context)
+{
+    rt_base_t level;
+    rt_uint32_t old_context;
+    rt_thread_t current = rt_thread_self();
+    if (!thread)
+        thread = current;
+    if (!thread)
+        return -RT_EINVAL;
+
+    level = rt_hw_interrupt_disable();
+    if (thread != current && (thread->stat & RT_THREAD_STAT_MASK) != RT_THREAD_INIT)
+    {
+        rt_hw_interrupt_enable(level);
+        return -RT_EBUSY;
+    }
+    old_context = thread->mem_context;
+    if (old_context != context)
+    {
+        thread->mem_context = context;
+        rt_thread_mem_context_changed(thread, RT_THREAD_MEM_CONTEXT_SET,
+                                      old_context, context);
+    }
+    rt_hw_interrupt_enable(level);
+    if (old_context != context)
+        rt_thread_mem_context_post_change();
+    return RT_EOK;
+}
+/* Resident ownership bridge; not a module export. */
+
+void rt_thread_mem_context_cleanup(rt_thread_t thread)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    rt_uint32_t old_context = thread->mem_context;
+    thread->mem_context = 0;
+    rt_thread_mem_context_changed(thread, RT_THREAD_MEM_CONTEXT_CLEANUP,
+                                  old_context, 0);
+    rt_hw_interrupt_enable(level);
+    rt_thread_mem_context_post_change();
+}
+#endif
+
 __ROM_USED void rt_thread_exit(void)
 {
     struct rt_thread *thread;
@@ -100,6 +171,9 @@ __ROM_USED void rt_thread_exit(void)
     if ((rt_object_is_systemobject((rt_object_t)thread) == RT_TRUE) &&
             thread->cleanup == RT_NULL)
     {
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+        rt_thread_mem_context_cleanup(thread);
+#endif
         rt_object_detach((rt_object_t)thread);
     }
     else
@@ -110,6 +184,9 @@ __ROM_USED void rt_thread_exit(void)
 
     /* enable interrupt */
     rt_hw_interrupt_enable(level);
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+    rt_thread_mem_context_post_change();
+#endif
 
     /* switch to next task */
     rt_schedule();
@@ -197,6 +274,19 @@ static rt_err_t _rt_thread_init(struct rt_thread *thread,
     thread->lwp = RT_NULL;
 #endif
 
+#ifdef RT_USING_MODULE_OBJECT_CONTEXT
+    thread->object_global_scope = RT_NULL;
+#endif
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        thread->mem_context = rt_thread_mem_context_get(RT_NULL);
+        rt_thread_mem_context_changed(thread, RT_THREAD_MEM_CONTEXT_INIT,
+                                      0, thread->mem_context);
+        rt_hw_interrupt_enable(level);
+        rt_thread_mem_context_post_change();
+    }
+#endif
     RT_OBJECT_HOOK_CALL(rt_thread_inited_hook, (thread));
 
     return RT_EOK;
@@ -340,6 +430,9 @@ __ROM_USED rt_err_t rt_thread_detach(rt_thread_t thread)
     if ((rt_object_is_systemobject((rt_object_t)thread) == RT_TRUE) &&
             thread->cleanup == RT_NULL)
     {
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+        rt_thread_mem_context_cleanup(thread);
+#endif
         rt_object_detach((rt_object_t)thread);
     }
     else

@@ -13,6 +13,9 @@
 #include <rthw.h>
 #include <rtthread.h>
 #include <drivers/pm.h>
+#if defined(SOC_SF32LB57X) && defined(SOC_BF0_HCPU)
+#include <drivers/pm_idle_sample.h>
+#endif
 
 #ifdef RT_USING_PM
 
@@ -141,7 +144,12 @@ static int _pm_device_suspend(uint8_t mode)
         {
             ret = _pm.device_pm[index].ops->suspend(_pm.device_pm[index].device, mode);
             if (ret != RT_EOK)
+            {
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+                sifli_pm_idle_sample_reject(SIFLI_PM_IDLE_DEVICE, (rt_ubase_t)_pm.device_pm[index].ops->suspend);
+#endif
                 break;
+            }
         }
     }
 
@@ -421,6 +429,9 @@ static uint8_t _pm_enter_sleep(struct rt_pm *pm)
     if ((pm->modes[PM_SLEEP_MODE_IDLE] > 0)
             || (pm->modes[PM_SLEEP_MODE_NONE] > 0))
     {
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+        sifli_pm_idle_sample_reject(SIFLI_PM_IDLE_REQUEST, 0);
+#endif
         mode = PM_SLEEP_MODE_IDLE;
         rt_hw_interrupt_enable(level);
         return mode;
@@ -436,6 +447,9 @@ static uint8_t _pm_enter_sleep(struct rt_pm *pm)
 
     if (mode <= PM_SLEEP_MODE_IDLE)
     {
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+        sifli_pm_idle_sample_reject(SIFLI_PM_IDLE_POLICY, 0);
+#endif
         rt_hw_interrupt_enable(level);
         return mode;
     }
@@ -473,6 +487,9 @@ static uint8_t _pm_enter_sleep(struct rt_pm *pm)
             timeout_tick = timeout_tick - rt_tick_get();
             if (timeout_tick < RT_PM_TICKLESS_THRESH)
             {
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+                sifli_pm_idle_sample_reject(SIFLI_PM_IDLE_DEADLINE, 0);
+#endif
                 mode = PM_SLEEP_MODE_IDLE;
             }
             else
@@ -536,6 +553,9 @@ __ROM_USED void rt_system_power_manager(void)
         }
         rt_hw_interrupt_enable(level);
         rt_hw_cpu_idle();
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+        sifli_pm_idle_sample_finish_wfe();
+#endif
     }
 }
 

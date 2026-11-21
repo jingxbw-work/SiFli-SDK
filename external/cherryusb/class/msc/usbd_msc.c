@@ -36,6 +36,7 @@ USB_NOCACHE_RAM_SECTION struct usbd_msc_priv {
 
     USB_MEM_ALIGNX bool readonly;
     bool popup;
+    volatile bool draining;
     uint8_t sKey; /* Sense key */
     uint8_t ASC;  /* Additional Sense Code */
     uint8_t ASQ;  /* Additional Sense Qualifier */
@@ -129,7 +130,8 @@ void msc_storage_notify_handler(uint8_t busid, uint8_t event, void *arg)
             break;
         case USBD_EVENT_CONFIGURED:
             USB_LOG_DBG("Start reading cbw\r\n");
-            usbd_ep_start_read(busid, mass_ep_data[busid][MSD_OUT_EP_IDX].ep_addr, (uint8_t *)&g_usbd_msc[busid].cbw, USB_SIZEOF_MSC_CBW);
+            if (!g_usbd_msc[busid].draining)
+                usbd_ep_start_read(busid, mass_ep_data[busid][MSD_OUT_EP_IDX].ep_addr, (uint8_t *)&g_usbd_msc[busid].cbw, USB_SIZEOF_MSC_CBW);
             break;
 
         default:
@@ -771,6 +773,7 @@ void mass_storage_bulk_out(uint8_t busid, uint8_t ep, uint32_t nbytes)
 
     switch (g_usbd_msc[busid].stage) {
         case MSC_READ_CBW:
+            if (g_usbd_msc[busid].draining) break;
             if (SCSI_CBWDecode(busid, nbytes) == false) {
                 USB_LOG_ERR("Command: 0x%02x decode err\r\n", g_usbd_msc[busid].cbw.CB[0]);
                 usbd_msc_bot_abort(busid);
@@ -836,7 +839,8 @@ void mass_storage_bulk_in(uint8_t busid, uint8_t ep, uint32_t nbytes)
         case MSC_WAIT_CSW:
             g_usbd_msc[busid].stage = MSC_READ_CBW;
             USB_LOG_DBG("Start reading cbw\r\n");
-            usbd_ep_start_read(busid, mass_ep_data[busid][MSD_OUT_EP_IDX].ep_addr, (uint8_t *)&g_usbd_msc[busid].cbw, USB_SIZEOF_MSC_CBW);
+            if (!g_usbd_msc[busid].draining)
+                usbd_ep_start_read(busid, mass_ep_data[busid][MSD_OUT_EP_IDX].ep_addr, (uint8_t *)&g_usbd_msc[busid].cbw, USB_SIZEOF_MSC_CBW);
             break;
 
         default:
@@ -930,6 +934,12 @@ void usbd_msc_set_readonly(uint8_t busid, bool readonly)
 bool usbd_msc_get_popup(uint8_t busid)
 {
     return g_usbd_msc[busid].popup;
+}
+
+bool usbd_msc_drain(uint8_t busid)
+{
+    g_usbd_msc[busid].draining = true;
+    return g_usbd_msc[busid].stage == MSC_READ_CBW;
 }
 
 __WEAK void usbd_msc_get_cap(uint8_t busid, uint8_t lun, uint32_t *block_num, uint32_t *block_size)

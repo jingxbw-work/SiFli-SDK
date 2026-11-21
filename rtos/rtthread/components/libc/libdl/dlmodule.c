@@ -450,12 +450,20 @@ void dlmodule_destroy_subthread(struct rt_dlmodule *module, rt_thread_t thread)
 
     /* invoke thread cleanup */
     if (thread->cleanup != RT_NULL)
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+        rt_thread_mem_context_invoke(thread, thread->cleanup);
+#else
         thread->cleanup(thread);
+#endif
 
     rt_exit_critical();
 
 #ifdef RT_USING_SIGNALS
     rt_thread_free_sig(thread);
+#endif
+
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+    rt_thread_mem_context_cleanup(thread);
 #endif
 
     if (thread->type & RT_Object_Class_Static)

@@ -11,6 +11,7 @@
 #include "../core/lv_global.h"
 #include "../indev/lv_indev.h"
 #include "../misc/lv_types.h"
+#include "../misc/lv_execution_context_private.h"
 
 /*********************
  *      DEFINES
@@ -29,6 +30,11 @@ static bool focus_next_core(lv_group_t * group, void * (*begin)(const lv_ll_t *)
                             void * (*move)(const lv_ll_t *, const void *));
 static void lv_group_refocus(lv_group_t * g);
 static lv_indev_t * get_indev(const lv_group_t * g);
+#if LV_USE_EXECUTION_CONTEXT
+static bool group_context_is_live(lv_group_t * group);
+static void group_context_focus(lv_group_t * group);
+static void group_context_edge(lv_group_t * group, bool forward);
+#endif
 
 /**********************
  *  STATIC VARIABLES
@@ -49,14 +55,27 @@ void lv_group_init(void)
 
 void lv_group_deinit(void)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    while(lv_ll_get_head(group_ll_p)) lv_group_delete(lv_ll_get_head(group_ll_p));
+#else
     lv_ll_clear(group_ll_p);
+#endif
 }
 
 lv_group_t * lv_group_create(void)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t owner;
+    if(!lv_execution_context_acquire(&owner)) return NULL;
+#endif
     lv_group_t * group = lv_ll_ins_head(group_ll_p);
     LV_ASSERT_MALLOC(group);
-    if(group == NULL) return NULL;
+    if(group == NULL) {
+#if LV_USE_EXECUTION_CONTEXT
+        lv_execution_context_release(owner);
+#endif
+        return NULL;
+    }
     lv_ll_init(&group->obj_ll, sizeof(lv_obj_t *));
 
     group->obj_focus      = NULL;
@@ -67,6 +86,12 @@ lv_group_t * lv_group_create(void)
     group->refocus_policy = LV_GROUP_REFOCUS_POLICY_PREV;
     group->wrap           = 1;
     group->user_data      = NULL;
+#if LV_USE_EXECUTION_CONTEXT
+    group->execution_context = owner;
+    group->focus_context = 0;
+    group->edge_context = 0;
+    group->context_deleting = false;
+#endif
 
     return group;
 }
@@ -75,9 +100,24 @@ void lv_group_delete(lv_group_t * group)
 {
     /*Defocus the currently focused object*/
     LV_ASSERT_NULL(group);
+#if LV_USE_EXECUTION_CONTEXT
+    if(group->context_deleting) return;
+    lv_execution_context_guard_t guard;
+    lv_execution_context_t owner = group->execution_context;
+    bool entered = lv_execution_context_guard_enter(&guard, owner);
+    group->context_deleting = true;
+#endif
     if(group->obj_focus != NULL) {
+#if LV_USE_EXECUTION_CONTEXT
+        if(entered) {
+            lv_obj_t * focused = *group->obj_focus;
+            lv_obj_send_event(focused, LV_EVENT_DEFOCUSED, get_indev(group));
+            if(lv_obj_is_valid(focused)) lv_obj_invalidate(focused);
+        }
+#else
         lv_obj_send_event(*group->obj_focus, LV_EVENT_DEFOCUSED, get_indev(group));
         lv_obj_invalidate(*group->obj_focus);
+#endif
     }
 
     /*Remove the objects from the group*/
@@ -100,7 +140,17 @@ void lv_group_delete(lv_group_t * group)
 
     lv_ll_clear(&(group->obj_ll));
     lv_ll_remove(group_ll_p, group);
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t focus_owner = group->focus_context;
+    lv_execution_context_t edge_owner = group->edge_context;
+#endif
     lv_free(group);
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_release(focus_owner);
+    lv_execution_context_release(edge_owner);
+    lv_execution_context_release(owner);
+    lv_execution_context_guard_leave(&guard);
+#endif
 }
 
 void lv_group_set_default(lv_group_t * group)
@@ -243,7 +293,12 @@ void lv_group_focus_obj(lv_obj_t * obj)
             g->obj_focus = i;
 
             if(g->obj_focus != NULL) {
+#if LV_USE_EXECUTION_CONTEXT
+                group_context_focus(g);
+                if(!group_context_is_live(g)) return;
+#else
                 if(g->focus_cb) g->focus_cb(g);
+#endif
                 lv_result_t res = lv_obj_send_event(*g->obj_focus, LV_EVENT_FOCUSED, get_indev(g));
                 if(res != LV_RESULT_OK) return;
                 lv_obj_invalidate(*g->obj_focus);
@@ -258,10 +313,15 @@ void lv_group_focus_next(lv_group_t * group)
     LV_ASSERT_NULL(group);
 
     bool focus_changed = focus_next_core(group, lv_ll_get_head, lv_ll_get_next);
+#if LV_USE_EXECUTION_CONTEXT
+    if(!group_context_is_live(group)) return;
+    if(!focus_changed) group_context_edge(group, true);
+#else
     if(group->edge_cb) {
         if(!focus_changed)
             group->edge_cb(group, true);
     }
+#endif
 }
 
 void lv_group_focus_prev(lv_group_t * group)
@@ -269,10 +329,15 @@ void lv_group_focus_prev(lv_group_t * group)
     LV_ASSERT_NULL(group);
 
     bool focus_changed = focus_next_core(group, lv_ll_get_tail, lv_ll_get_prev);
+#if LV_USE_EXECUTION_CONTEXT
+    if(!group_context_is_live(group)) return;
+    if(!focus_changed) group_context_edge(group, false);
+#else
     if(group->edge_cb) {
         if(!focus_changed)
             group->edge_cb(group, false);
     }
+#endif
 }
 
 void lv_group_focus_freeze(lv_group_t * group, bool en)
@@ -299,14 +364,32 @@ void lv_group_set_focus_cb(lv_group_t * group, lv_group_focus_cb_t focus_cb)
 {
     if(group == NULL) return;
 
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t owner = 0;
+    if(focus_cb && !lv_execution_context_acquire(&owner)) return;
+    lv_execution_context_t previous = group->focus_context;
+    group->focus_context = owner;
+#endif
     group->focus_cb = focus_cb;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_release(previous);
+#endif
 }
 
 void lv_group_set_edge_cb(lv_group_t * group, lv_group_edge_cb_t edge_cb)
 {
     LV_ASSERT_NULL(group);
 
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t owner = 0;
+    if(edge_cb && !lv_execution_context_acquire(&owner)) return;
+    lv_execution_context_t previous = group->edge_context;
+    group->edge_context = owner;
+#endif
     group->edge_cb = edge_cb;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_release(previous);
+#endif
 }
 
 void lv_group_set_editing(lv_group_t * group, bool edit)
@@ -425,6 +508,9 @@ static void lv_group_refocus(lv_group_t * g)
     else if(g->refocus_policy == LV_GROUP_REFOCUS_POLICY_PREV)
         lv_group_focus_prev(g);
     /*Restore wrap property*/
+#if LV_USE_EXECUTION_CONTEXT
+    if(!group_context_is_live(g)) return;
+#endif
     g->wrap = temp_wrap;
 }
 
@@ -499,7 +585,11 @@ static bool focus_next_core(lv_group_t * group, void * (*begin)(const lv_ll_t *)
 
     lv_obj_invalidate(*group->obj_focus);
 
+#if LV_USE_EXECUTION_CONTEXT
+    group_context_focus(group);
+#else
     if(group->focus_cb) group->focus_cb(group);
+#endif
     focus_changed = true;
     return focus_changed;
 }
@@ -511,6 +601,52 @@ static bool focus_next_core(lv_group_t * group, void * (*begin)(const lv_ll_t *)
  * @param g     a group the find in the indevs
  * @return      the suggested indev
  */
+#if LV_USE_EXECUTION_CONTEXT
+static bool group_context_is_live(lv_group_t * group)
+{
+    lv_group_t * item;
+    LV_LL_READ(group_ll_p, item) {
+        if(item == group) return true;
+    }
+    return false;
+}
+
+static void group_context_focus(lv_group_t * group)
+{
+    if(!group->focus_cb) return;
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_callback_enter(&guard, group->focus_context)) return;
+    group->focus_cb(group);
+    lv_execution_context_guard_leave(&guard);
+}
+
+static void group_context_edge(lv_group_t * group, bool forward)
+{
+    if(!group->edge_cb) return;
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_callback_enter(&guard, group->edge_context)) return;
+    group->edge_cb(group, forward);
+    lv_execution_context_guard_leave(&guard);
+}
+
+void lv_group_cancel_context(lv_execution_context_t owner)
+{
+    lv_group_t * group = lv_ll_get_head(group_ll_p);
+    while(group) {
+        if(lv_execution_context_matches(group->execution_context, owner) && !group->context_deleting) {
+            lv_group_delete(group);
+            if(!group_context_is_live(group)) {
+                group = lv_ll_get_head(group_ll_p);
+                continue;
+            }
+        }
+        if(lv_execution_context_matches(group->focus_context, owner)) lv_group_set_focus_cb(group, NULL);
+        if(lv_execution_context_matches(group->edge_context, owner)) lv_group_set_edge_cb(group, NULL);
+        group = lv_ll_get_next(group_ll_p, group);
+    }
+}
+#endif
+
 static lv_indev_t * get_indev(const lv_group_t * g)
 {
     lv_indev_t * indev_guess = NULL;

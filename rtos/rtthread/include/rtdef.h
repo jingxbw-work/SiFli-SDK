@@ -664,6 +664,12 @@ struct rt_thread
 #endif
 
     rt_uint32_t user_data;                             /**< private user data beyond this thread */
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+    rt_uint32_t mem_context;                           /**< opaque inherited memory context */
+#endif
+#ifdef RT_USING_MODULE_OBJECT_CONTEXT
+    struct rt_object_global_scope *object_global_scope; /**< current object registration scope */
+#endif
 };
 typedef struct rt_thread *rt_thread_t;
 
@@ -871,6 +877,9 @@ struct rt_memheap_item
 #ifdef MEM_ASYN_FREE
     rt_uint16_t             ref_count_magic;
     rt_uint16_t             ref_count;
+#endif
+#ifdef RT_USING_MEMHEAP_OWNER
+    rt_uint32_t             owner;                     /**< opaque allocation descriptor token */
 #endif
 };
 

@@ -13,6 +13,7 @@
 #include "lv_assert.h"
 #include "lv_ll.h"
 #include "lv_profiler.h"
+#include "lv_execution_context_private.h"
 
 /*********************
  *      DEFINES
@@ -170,6 +171,14 @@ lv_timer_t * lv_timer_create(lv_timer_cb_t timer_xcb, uint32_t period, void * us
     LV_ASSERT_MALLOC(new_timer);
     if(new_timer == NULL) return NULL;
 
+#if LV_USE_EXECUTION_CONTEXT
+    if(!lv_execution_context_acquire(&new_timer->execution_context)) {
+        lv_ll_remove(timer_ll_p, new_timer);
+        lv_free(new_timer);
+        return NULL;
+    }
+    new_timer->delete_cb = NULL;
+#endif
     new_timer->period = period;
     new_timer->timer_cb = timer_xcb;
     new_timer->repeat_count = -1;
@@ -188,7 +197,16 @@ lv_timer_t * lv_timer_create(lv_timer_cb_t timer_xcb, uint32_t period, void * us
 void lv_timer_set_cb(lv_timer_t * timer, lv_timer_cb_t timer_cb)
 {
     LV_ASSERT_NULL(timer);
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t owner;
+    if(!lv_execution_context_acquire(&owner)) return;
+    lv_execution_context_t previous = timer->execution_context;
+    timer->execution_context = owner;
+#endif
     timer->timer_cb = timer_cb;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_release(previous);
+#endif
 }
 
 void lv_timer_delete(lv_timer_t * timer)
@@ -196,7 +214,14 @@ void lv_timer_delete(lv_timer_t * timer)
     lv_ll_remove(timer_ll_p, timer);
     state.timer_deleted = true;
 
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t owner = timer->execution_context;
+    if(timer->delete_cb) timer->delete_cb(timer->user_data);
+#endif
     lv_free(timer);
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_release(owner);
+#endif
 }
 
 void lv_timer_pause(lv_timer_t * timer)
@@ -259,7 +284,16 @@ void lv_timer_core_deinit(void)
 {
     lv_timer_enable(false);
 
+#if LV_USE_EXECUTION_CONTEXT
+    while(lv_ll_get_head(timer_ll_p)) lv_timer_delete(lv_ll_get_head(timer_ll_p));
+    lv_execution_context_t owner = state.resume_context;
+    state.resume_cb = NULL;
+    state.resume_data = NULL;
+    state.resume_context = 0;
+    lv_execution_context_release(owner);
+#else
     lv_ll_clear(timer_ll_p);
+#endif
 }
 
 uint32_t lv_timer_get_idle(void)
@@ -324,7 +358,15 @@ static bool lv_timer_exec(lv_timer_t * timer)
 
         if(timer->timer_cb && original_repeat_count != 0) {
             LV_PROFILER_TIMER_BEGIN_TAG("timer_cb");
+#if LV_USE_EXECUTION_CONTEXT
+            lv_execution_context_guard_t guard;
+            if(lv_execution_context_callback_enter(&guard, timer->execution_context)) {
+                timer->timer_cb(timer);
+                lv_execution_context_guard_leave(&guard);
+            }
+#else
             timer->timer_cb(timer);
+#endif
             LV_PROFILER_TIMER_END_TAG("timer_cb");
         }
 
@@ -377,12 +419,43 @@ static void lv_timer_handler_resume(void)
     /*If there is a timer which is ready to run then resume the timer loop*/
     state.timer_time_until_next = 0;
     if(state.resume_cb) {
+#if LV_USE_EXECUTION_CONTEXT
+        lv_execution_context_guard_t guard;
+        if(!lv_execution_context_callback_enter(&guard, state.resume_context)) return;
+#endif
         state.resume_cb(state.resume_data);
+#if LV_USE_EXECUTION_CONTEXT
+        lv_execution_context_guard_leave(&guard);
+#endif
     }
 }
 
 void lv_timer_handler_set_resume_cb(lv_timer_handler_resume_cb_t cb, void * data)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t owner = 0;
+    if(cb && !lv_execution_context_acquire(&owner)) return;
+    lv_execution_context_t previous = state.resume_context;
+    state.resume_context = owner;
+#endif
     state.resume_cb = cb;
     state.resume_data = data;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_release(previous);
+#endif
 }
+
+#if LV_USE_EXECUTION_CONTEXT
+void lv_timer_cancel_context(lv_execution_context_t owner)
+{
+    lv_timer_t * timer = lv_ll_get_head(timer_ll_p);
+    while(timer) {
+        if(lv_execution_context_matches(timer->execution_context, owner)) {
+            lv_timer_delete(timer);
+            timer = lv_ll_get_head(timer_ll_p);
+        }
+        else timer = lv_ll_get_next(timer_ll_p, timer);
+    }
+    if(lv_execution_context_matches(state.resume_context, owner)) lv_timer_handler_set_resume_cb(NULL, NULL);
+}
+#endif

@@ -1235,6 +1235,10 @@ static int32_t calc_content_height(lv_obj_t * obj)
 
 static void layout_update_core(lv_obj_t * obj)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_callback_enter(&guard, obj->execution_context)) return;
+#endif
     uint32_t i;
     uint32_t child_cnt = lv_obj_get_child_count(obj);
     for(i = 0; i < child_cnt; i++) {
@@ -1256,6 +1260,9 @@ static void layout_update_core(lv_obj_t * obj)
         obj->readjust_scroll_after_layout = 0;
         lv_obj_readjust_scroll(obj, LV_ANIM_OFF);
     }
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_leave(&guard);
+#endif
 }
 
 static void transform_point_array(const lv_obj_t * obj, lv_point_t * p, size_t p_count, bool inv)

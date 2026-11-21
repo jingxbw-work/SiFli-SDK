@@ -277,11 +277,159 @@ static void memheap_failure_snapshot(struct rt_memheap *heap,
 }
 #endif
 
+RT_WEAK unsigned rt_memheap_fit_flags(const struct rt_memheap *heap)
+{
+    (void)heap;
+    return 0;
+}
+
+RT_WEAK rt_uint32_t rt_memheap_fit_clock(void)
+{
+    return 0;
+}
+
+RT_WEAK void rt_memheap_fit_report(const struct rt_memheap *heap,
+                                  const struct rt_memheap_fit_sample *sample)
+{
+    (void)heap; (void)sample;
+}
+
+static void memheap_fit_unlock(struct rt_memheap *heap, rt_bool_t trace,
+                               rt_uint32_t started, struct rt_memheap_fit_sample *sample)
+{
+    if (trace) sample->lock_cycles = rt_memheap_fit_clock() - started;
+    rt_sem_release(&heap->lock);
+    if (trace) rt_memheap_fit_report(heap, sample);
+}
+
+#ifdef RT_USING_MEMHEAP_OWNER
+RT_WEAK rt_err_t rt_memheap_owner_resolve(rt_uint32_t *owner)
+{
+    *owner = 0;
+    return RT_EOK;
+}
+
+RT_WEAK rt_err_t rt_memheap_owner_try_change(const struct rt_memheap_owner_event *event)
+{
+    (void)event;
+    return RT_EOK;
+}
+
+RT_WEAK void rt_memheap_owner_notify(const struct rt_memheap_owner_event *event)
+{
+    (void)event;
+}
+
+static void memheap_owner_old(struct rt_memheap_owner_event *event,
+                             const struct rt_memheap_item *item)
+{
+    event->old_heap = item->pool_ptr;
+    event->old_ptr = (void *)((const rt_uint8_t *)item + RT_MEMHEAP_SIZE);
+    event->owner = item->owner;
+    event->old_size = item->size;
+    event->old_capacity = MEMITEM_SIZE(item);
+    event->old_physical = event->old_capacity + RT_MEMHEAP_SIZE;
+}
+
+static rt_err_t memheap_owner_try(struct rt_memheap_owner_event *event)
+{
+    rt_err_t result = rt_memheap_owner_try_change(event);
+    if (result != RT_EOK)
+        rt_set_errno(result);
+    return result;
+}
+
+static void memheap_owner_notify(struct rt_memheap_owner_event *event)
+{
+    RT_ASSERT(event->available_after == event->heap->available_size);
+    event->available_after = event->heap->available_size;
+    rt_memheap_owner_notify(event);
+}
+
+RT_WEAK void rt_memheap_owner_post_change(void)
+{
+}
+
+RT_WEAK rt_err_t rt_memheap_owner_try_transfer(const struct rt_memheap_owner_event *event,
+                                             rt_uint32_t new_owner)
+{
+    (void)event;
+    (void)new_owner;
+    return RT_EOK;
+}
+
+static rt_err_t memheap_owner_transfer(void *ptr, rt_uint32_t new_owner,
+                                      rt_int32_t timeout)
+{
+    struct rt_memheap_item *item;
+    struct rt_memheap *heap;
+    struct rt_memheap_owner_event event = {0};
+    rt_err_t result;
+    if (!ptr)
+        return -RT_EINVAL;
+    item = (struct rt_memheap_item *)((rt_uint8_t *)ptr - RT_MEMHEAP_SIZE);
+    heap = item->pool_ptr;
+    result = rt_sem_take(&heap->lock, timeout);
+    if (result != RT_EOK)
+        return result;
+    RT_ASSERT((item->magic & RT_MEMHEAP_MASK) == RT_MEMHEAP_MAGIC);
+    RT_ASSERT(RT_MEMHEAP_IS_USED(item));
+    if (item->owner != new_owner)
+    {
+        memheap_owner_old(&event, item);
+        event.operation = RT_MEMHEAP_OWNER_TRANSFER;
+        event.heap = heap;
+        event.ptr = ptr;
+        event.size = event.old_size;
+        event.capacity = event.old_capacity;
+        event.physical = event.old_physical;
+        event.available_before = event.available_after = heap->available_size;
+        result = rt_memheap_owner_try_transfer(&event, new_owner);
+        if (result == RT_EOK)
+            item->owner = new_owner;
+    }
+    rt_sem_release(&heap->lock);
+    if (result == RT_EOK)
+        rt_memheap_owner_post_change();
+    return result;
+}
+rt_err_t rt_memheap_owner_transfer(void *ptr, rt_uint32_t new_owner)
+{
+    return memheap_owner_transfer(ptr, new_owner, RT_WAITING_FOREVER);
+}
+/* Resident ownership bridge; not a module export. */
+
+rt_err_t rt_memheap_owner_transfer_try(void *ptr, rt_uint32_t new_owner)
+{
+    return memheap_owner_transfer(ptr, new_owner, 0);
+}
+/* Resident ownership bridge; not a module export. */
+
+static void *memheap_alloc_owned(struct rt_memheap *heap, rt_size_t size,
+                                rt_uint32_t owner,
+                                const struct rt_memheap_item *source)
+#else
 __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
+#endif
 {
     rt_err_t result;
     rt_uint32_t free_size;
     struct rt_memheap_item *header_ptr;
+#ifdef RT_USING_MEMHEAP_OWNER
+    struct rt_memheap_owner_event event = {0};
+    event.requested = size;
+    event.owner = owner;
+    event.heap = heap;
+    event.operation = RT_MEMHEAP_OWNER_ALLOC;
+    if (source)
+    {
+        /* The caller exclusively owns the live realloc source. */
+        memheap_owner_old(&event, source);
+        event.operation = RT_MEMHEAP_OWNER_REALLOC_ALLOC;
+    }
+    if (size > (rt_size_t)-1 - RT_MEMHEAP_SIZE - 31)
+        return RT_NULL;
+#endif
 #ifdef RT_USING_HOOK
     struct rt_memheap_alloc_failure failure = {0};
     failure.requested = size;
@@ -314,9 +462,9 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
 #ifdef RT_USING_HOOK
     failure.aligned = size;
     failure.gate_available = heap->available_size;
-    if (size < failure.gate_available)
+    if (size <= failure.gate_available)
 #else
-    if (size < heap->available_size)
+    if (size <= heap->available_size)
 #endif
     {
         /* search on free list */
@@ -336,12 +484,18 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
             return RT_NULL;
         }
 
-        /* get the first free memory block */
+        unsigned fit = rt_memheap_fit_flags(heap);
+        rt_bool_t trace = (fit & RT_MEMHEAP_FIT_TRACE) != 0;
+        rt_uint32_t started = trace ? rt_memheap_fit_clock() : 0;
+        struct rt_memheap_fit_sample sample = {0};
+
+        /* Retain the first usable block as the fallback. */
         header_ptr = heap->free_list->next_free;
         while (header_ptr != heap->free_list && free_size < size)
         {
             /* get current freed memory block size */
             free_size = MEMITEM_SIZE(header_ptr);
+            if (trace) ++sample.nodes;
             if (free_size < size)
             {
                 /* move to next free memory block */
@@ -349,13 +503,57 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
             }
         }
 
+        if ((fit & RT_MEMHEAP_FIT_BOUNDED_16) && free_size > size)
+        {
+            struct rt_memheap_item *first = header_ptr;
+            struct rt_memheap_item *candidate = first->next_free;
+            for (unsigned i = 0; i < 16 && candidate != heap->free_list; ++i)
+            {
+                rt_size_t candidate_size = MEMITEM_SIZE(candidate);
+                if (trace) ++sample.extra_nodes;
+                /* A no-split remainder can charge more than splitting first-fit.
+                 * Keep the fallback in that case, including at a hard owner limit. */
+                if (candidate_size >= size && candidate_size < free_size &&
+                    (candidate_size == size ||
+                     candidate_size - size >= RT_MEMHEAP_SIZE + RT_MEMHEAP_MINIALLOC ||
+                     free_size - size < RT_MEMHEAP_SIZE + RT_MEMHEAP_MINIALLOC))
+                {
+                    header_ptr = candidate;
+                    free_size = candidate_size;
+                    if (free_size == size) break;
+                }
+                candidate = candidate->next_free;
+            }
+            sample.changed = header_ptr != first;
+        }
+
         /* determine if the memory is available. */
         if (free_size >= size)
         {
             /* a block that satisfies the request has been found. */
+#ifdef RT_USING_MEMHEAP_OWNER
+            event.ptr = (rt_uint8_t *)header_ptr + RT_MEMHEAP_SIZE;
+            event.size = size;
+            event.capacity = free_size - size >= RT_MEMHEAP_SIZE + RT_MEMHEAP_MINIALLOC
+                             ? size : free_size;
+            event.physical = event.capacity + RT_MEMHEAP_SIZE;
+            event.available_before = heap->available_size;
+            event.available_after = heap->available_size -
+                (free_size - size >= RT_MEMHEAP_SIZE + RT_MEMHEAP_MINIALLOC
+                 ? size + RT_MEMHEAP_SIZE : free_size);
+            if (memheap_owner_try(&event) != RT_EOK)
+            {
+                memheap_fit_unlock(heap, trace, started, &sample);
+                return RT_NULL;
+            }
+#endif
 
             /* determine if the block needs to be split. */
+#ifdef RT_USING_MEMHEAP_OWNER
+            if (free_size - size >= RT_MEMHEAP_SIZE + RT_MEMHEAP_MINIALLOC)
+#else
             if (free_size >= (size + RT_MEMHEAP_SIZE + RT_MEMHEAP_MINIALLOC))
+#endif
             {
                 struct rt_memheap_item *new_ptr;
 
@@ -436,6 +634,9 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
             /* Mark the allocated block as not available. */
             header_ptr->magic |= RT_MEMHEAP_USED;
             header_ptr->size = size;
+#ifdef RT_USING_MEMHEAP_OWNER
+            header_ptr->owner = owner;
+#endif
 #ifdef RT_USING_MEMTRACE
             header_ptr->tick = rt_system_get_time();
             header_ptr->ret_addr = MEMHEAP_RET_ADDR;
@@ -457,8 +658,14 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
                 heap->last_used = header_ptr;
             }
 
-            /* release lock */
-            rt_sem_release(&(heap->lock));
+#ifdef RT_USING_MEMHEAP_OWNER
+            memheap_owner_notify(&event);
+#endif
+            sample.allocated = RT_TRUE;
+            memheap_fit_unlock(heap, trace, started, &sample);
+#ifdef RT_USING_MEMHEAP_OWNER
+            rt_memheap_owner_post_change();
+#endif
 
             /* Return a memory address to the caller.  */
             RT_DEBUG_LOG(RT_DEBUG_MEMHEAP,
@@ -472,10 +679,14 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
 
 #ifdef RT_USING_HOOK
         failure.phase = RT_MEMHEAP_FAIL_SEARCH;
+#endif
+        /* Exclude the diagnostic full-heap failure walk from placement timing. */
+        if (trace) sample.lock_cycles = rt_memheap_fit_clock() - started;
+#ifdef RT_USING_HOOK
         memheap_failure_snapshot(heap, &failure);
 #endif
-        /* release lock */
-        rt_sem_release(&(heap->lock));
+        rt_sem_release(&heap->lock);
+        if (trace) rt_memheap_fit_report(heap, &sample);
     }
 #ifdef RT_USING_HOOK
     else
@@ -499,6 +710,25 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
     /* Return the completion status.  */
     return RT_NULL;
 }
+#ifdef RT_USING_MEMHEAP_OWNER
+__ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
+{
+    void *ptr;
+    rt_uint32_t owner;
+    rt_err_t result = rt_memheap_owner_resolve(&owner);
+    if (result != RT_EOK)
+    {
+        rt_set_errno(result);
+        return RT_NULL;
+    }
+    ptr = memheap_alloc_owned(heap, size, owner, RT_NULL);
+#ifdef RT_USING_MEMTRACE
+    if (ptr)
+        ((struct rt_memheap_item *)((rt_uint8_t *)ptr - RT_MEMHEAP_SIZE))->ret_addr = MEMHEAP_RET_ADDR;
+#endif
+    return ptr;
+}
+#endif
 RTM_EXPORT(rt_memheap_alloc);
 
 __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_t newsize)
@@ -507,6 +737,10 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
     rt_size_t oldsize;
     struct rt_memheap_item *header_ptr;
     struct rt_memheap_item *new_ptr;
+#ifdef RT_USING_MEMHEAP_OWNER
+    struct rt_memheap_owner_event event = {0};
+    rt_size_t requested = newsize;
+#endif
 
     RT_ASSERT(heap);
     RT_ASSERT(rt_object_get_type(&heap->parent) == RT_Object_Class_MemHeap);
@@ -518,13 +752,21 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
         return RT_NULL;
     }
     /* align allocated size */
+#ifdef RT_USING_MEMHEAP_OWNER
+    if (newsize > (rt_size_t)-1 - RT_MEMHEAP_SIZE - 31)
+        return RT_NULL;
+#endif
     newsize = RT_ALIGN(newsize, RT_ALIGN_SIZE);
     if (newsize < RT_MEMHEAP_MINIALLOC)
         newsize = RT_MEMHEAP_MINIALLOC;
 
     if (ptr == RT_NULL)
     {
+#ifdef RT_USING_MEMHEAP_OWNER
+        ptr = rt_memheap_alloc(heap, requested);
+#else
         ptr = rt_memheap_alloc(heap, newsize);
+#endif
 
 #ifdef RT_USING_MEMTRACE
         if (ptr)
@@ -540,6 +782,28 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
     /* get memory block header and get the size of memory block */
     header_ptr = (struct rt_memheap_item *)
                  ((rt_uint8_t *)ptr - RT_MEMHEAP_SIZE);
+#ifdef RT_USING_MEMHEAP_OWNER
+    if (header_ptr->pool_ptr != heap)
+    {
+        rt_set_errno(-RT_EINVAL);
+        return RT_NULL;
+    }
+    result = rt_sem_take(&heap->lock, RT_WAITING_FOREVER);
+    if (result != RT_EOK)
+    {
+        rt_set_errno(result);
+        return RT_NULL;
+    }
+    RT_ASSERT((header_ptr->magic & RT_MEMHEAP_MASK) == RT_MEMHEAP_MAGIC);
+    RT_ASSERT(RT_MEMHEAP_IS_USED(header_ptr));
+    memheap_owner_old(&event, header_ptr);
+    event.operation = RT_MEMHEAP_OWNER_REALLOC_INPLACE;
+    event.heap = heap;
+    event.ptr = ptr;
+    event.requested = requested;
+    event.size = newsize;
+    event.available_before = heap->available_size;
+#endif
     oldsize = MEMITEM_SIZE(header_ptr);
     /* re-allocate memory */
     if (newsize > oldsize)
@@ -547,6 +811,7 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
         void *new_ptr;
         volatile struct rt_memheap_item *next_ptr;
 
+#ifndef RT_USING_MEMHEAP_OWNER
         /* lock memheap */
         result = rt_sem_take(&(heap->lock), RT_WAITING_FOREVER);
         if (result != RT_EOK)
@@ -554,6 +819,7 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
             rt_set_errno(result);
             return RT_NULL;
         }
+#endif
 
         next_ptr = header_ptr->next;
 
@@ -579,6 +845,16 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
              */
             if (nextsize + oldsize > newsize + RT_MEMHEAP_MINIALLOC)
             {
+#ifdef RT_USING_MEMHEAP_OWNER
+                event.capacity = newsize;
+                event.physical = newsize + RT_MEMHEAP_SIZE;
+                event.available_after = heap->available_size - (newsize - oldsize);
+                if (memheap_owner_try(&event) != RT_EOK)
+                {
+                    rt_sem_release(&heap->lock);
+                    return RT_NULL;
+                }
+#endif
                 /* decrement the entire free size from the available bytes count. */
                 heap->available_size = heap->available_size - (newsize - oldsize);
                 if (heap->pool_size - heap->available_size > heap->max_used_size)
@@ -640,8 +916,14 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
                                                 next_ptr->next_free,
                                                 next_ptr->prev_free));
 
+#ifdef RT_USING_MEMHEAP_OWNER
+                memheap_owner_notify(&event);
+#endif
                 /* release lock */
                 rt_sem_release(&(heap->lock));
+#ifdef RT_USING_MEMHEAP_OWNER
+                rt_memheap_owner_post_change();
+#endif
 
                 return ptr;
             }
@@ -651,7 +933,11 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
         rt_sem_release(&(heap->lock));
 
         /* re-allocate a memory block */
+#ifdef RT_USING_MEMHEAP_OWNER
+        new_ptr = memheap_alloc_owned(heap, requested, header_ptr->owner, header_ptr);
+#else
         new_ptr = (void *)rt_memheap_alloc(heap, newsize);
+#endif
         if (new_ptr != RT_NULL)
         {
             rt_memcpy(new_ptr, ptr, oldsize < newsize ? oldsize : newsize);
@@ -670,6 +956,16 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
     /* don't split when there is less than one node space left */
     if (newsize + RT_MEMHEAP_SIZE + RT_MEMHEAP_MINIALLOC >= oldsize)
     {
+#ifdef RT_USING_MEMHEAP_OWNER
+        event.capacity = oldsize;
+        event.physical = oldsize + RT_MEMHEAP_SIZE;
+        event.available_after = heap->available_size;
+        if (memheap_owner_try(&event) != RT_EOK)
+        {
+            rt_sem_release(&heap->lock);
+            return RT_NULL;
+        }
+#endif
         /* update used size */
         if (header_ptr->size > newsize)
         {
@@ -691,9 +987,15 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
         header_ptr->ret_addr = MEMHEAP_RET_ADDR;
 #endif
 
+#ifdef RT_USING_MEMHEAP_OWNER
+        memheap_owner_notify(&event);
+        rt_sem_release(&heap->lock);
+        rt_memheap_owner_post_change();
+#endif
         return ptr;
     }
 
+#ifndef RT_USING_MEMHEAP_OWNER
     /* lock memheap */
     result = rt_sem_take(&(heap->lock), RT_WAITING_FOREVER);
     if (result != RT_EOK)
@@ -702,6 +1004,18 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
 
         return RT_NULL;
     }
+#else
+    event.capacity = newsize;
+    event.physical = newsize + RT_MEMHEAP_SIZE;
+    event.available_after = heap->available_size + oldsize - newsize - RT_MEMHEAP_SIZE;
+    if (!RT_MEMHEAP_IS_USED(header_ptr->next))
+        event.available_after += RT_MEMHEAP_SIZE;
+    if (memheap_owner_try(&event) != RT_EOK)
+    {
+        rt_sem_release(&heap->lock);
+        return RT_NULL;
+    }
+#endif
 
     /* split the block. */
     new_ptr = (struct rt_memheap_item *)
@@ -782,8 +1096,14 @@ __ROM_USED void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_
     /* increment the available byte count.  */
     heap->available_size = heap->available_size + MEMITEM_SIZE(new_ptr);
 
+#ifdef RT_USING_MEMHEAP_OWNER
+    memheap_owner_notify(&event);
+#endif
     /* release lock */
     rt_sem_release(&(heap->lock));
+#ifdef RT_USING_MEMHEAP_OWNER
+    rt_memheap_owner_post_change();
+#endif
 
     /* return the old memory block */
     return ptr;
@@ -796,6 +1116,9 @@ __ROM_USED void rt_memheap_free(void *ptr)
     struct rt_memheap *heap;
     struct rt_memheap_item *header_ptr, *new_ptr;
     rt_uint32_t insert_header;
+#ifdef RT_USING_MEMHEAP_OWNER
+    struct rt_memheap_owner_event event = {0};
+#endif
 
     /* NULL check */
     if (ptr == RT_NULL) return;
@@ -840,6 +1163,17 @@ __ROM_USED void rt_memheap_free(void *ptr)
         return ;
     }
 
+#ifdef RT_USING_MEMHEAP_OWNER
+    memheap_owner_old(&event, header_ptr);
+    event.operation = RT_MEMHEAP_OWNER_FREE;
+    event.heap = heap;
+    event.available_before = heap->available_size;
+    event.available_after = heap->available_size + event.old_capacity;
+    if (!RT_MEMHEAP_IS_USED(header_ptr->prev))
+        event.available_after += RT_MEMHEAP_SIZE;
+    if (!RT_MEMHEAP_IS_USED(header_ptr->next))
+        event.available_after += RT_MEMHEAP_SIZE;
+#endif
     /* Mark the memory as available. */
     header_ptr->magic &= ~RT_MEMHEAP_USED;
     /* Adjust the available number of bytes. */
@@ -909,8 +1243,14 @@ __ROM_USED void rt_memheap_free(void *ptr)
                       header_ptr->next_free, header_ptr->prev_free));
     }
 
+#ifdef RT_USING_MEMHEAP_OWNER
+    memheap_owner_notify(&event);
+#endif
     /* release lock */
     rt_sem_release(&(heap->lock));
+#ifdef RT_USING_MEMHEAP_OWNER
+    rt_memheap_owner_post_change();
+#endif
 }
 RTM_EXPORT(rt_memheap_free);
 
@@ -922,6 +1262,10 @@ __ROM_USED void *rt_memheap_calloc(struct rt_memheap *heap, rt_size_t count, rt_
     struct rt_memheap_item *header_ptr;
 #endif
 
+#ifdef RT_USING_MEMHEAP_OWNER
+    if (size && count > (rt_size_t)-1 / size)
+        return RT_NULL;
+#endif
     total_size = count * size;
     ptr = rt_memheap_alloc(heap, total_size);
     if (ptr != NULL)
@@ -1182,7 +1526,12 @@ __ROM_USED void rt_system_heap_init(void *begin_addr, void *end_addr)
                     (rt_uint32_t)end_addr - (rt_uint32_t)begin_addr);
 }
 
+#ifdef RT_USING_MEMHEAP_OWNER
+static void *memheap_malloc_owned(rt_size_t size, rt_uint32_t owner,
+                                  const struct rt_memheap_item *source)
+#else
 __ROM_USED void *rt_malloc(rt_size_t size)
+#endif
 {
     void *ptr;
 #ifdef RT_USING_MEMTRACE
@@ -1190,7 +1539,11 @@ __ROM_USED void *rt_malloc(rt_size_t size)
 #endif
 
     /* try to allocate in system heap */
+#ifdef RT_USING_MEMHEAP_OWNER
+    ptr = memheap_alloc_owned(&_heap, size, owner, source);
+#else
     ptr = rt_memheap_alloc(&_heap, size);
+#endif
     if (ptr == RT_NULL)
     {
         struct rt_object *object;
@@ -1220,7 +1573,11 @@ __ROM_USED void *rt_malloc(rt_size_t size)
             if (heap == &_heap)
                 continue;
 
+#ifdef RT_USING_MEMHEAP_OWNER
+            ptr = memheap_alloc_owned(heap, size, owner, source);
+#else
             ptr = rt_memheap_alloc(heap, size);
+#endif
             if (ptr != RT_NULL)
                 break;
         }
@@ -1235,6 +1592,25 @@ __ROM_USED void *rt_malloc(rt_size_t size)
 
     return ptr;
 }
+#ifdef RT_USING_MEMHEAP_OWNER
+__ROM_USED void *rt_malloc(rt_size_t size)
+{
+    void *ptr;
+    rt_uint32_t owner;
+    rt_err_t result = rt_memheap_owner_resolve(&owner);
+    if (result != RT_EOK)
+    {
+        rt_set_errno(result);
+        return RT_NULL;
+    }
+    ptr = memheap_malloc_owned(size, owner, RT_NULL);
+#ifdef RT_USING_MEMTRACE
+    if (ptr)
+        ((struct rt_memheap_item *)((rt_uint8_t *)ptr - RT_MEMHEAP_SIZE))->ret_addr = MEMHEAP_RET_ADDR;
+#endif
+    return ptr;
+}
+#endif
 RTM_EXPORT(rt_malloc);
 
 __ROM_USED void rt_free(void *rmem)
@@ -1265,7 +1641,11 @@ __ROM_USED void *rt_realloc(void *rmem, rt_size_t newsize)
     if (new_ptr == RT_NULL && newsize != 0)
     {
         /* allocate memory block from other memheap */
+#ifdef RT_USING_MEMHEAP_OWNER
+        new_ptr = memheap_malloc_owned(newsize, header_ptr->owner, header_ptr);
+#else
         new_ptr = rt_malloc(newsize);
+#endif
         if (new_ptr != RT_NULL && rmem != RT_NULL)
         {
             rt_size_t oldsize;
@@ -1299,6 +1679,10 @@ __ROM_USED void *rt_calloc(rt_size_t count, rt_size_t size)
     void *ptr;
     rt_size_t total_size;
 
+#ifdef RT_USING_MEMHEAP_OWNER
+    if (size && count > (rt_size_t)-1 / size)
+        return RT_NULL;
+#endif
     total_size = count * size;
     ptr = rt_malloc(total_size);
     if (ptr != RT_NULL)

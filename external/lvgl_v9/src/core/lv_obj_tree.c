@@ -73,6 +73,9 @@ void lv_obj_delete(lv_obj_t * obj)
     }
 
     obj_delete_core(obj);
+#if LV_USE_EXECUTION_CONTEXT
+    if(lv_obj_is_valid(obj)) return;
+#endif
 
     /*Call the ancestor's event handler to the parent to notify it about the child delete*/
     if(par && !par->is_deleting) {
@@ -102,6 +105,9 @@ void lv_obj_clean(lv_obj_t * obj)
     lv_obj_t * child = lv_obj_get_first_not_deleting_child(obj);
     while(child) {
         obj_delete_core(child);
+#if LV_USE_EXECUTION_CONTEXT
+        if(lv_obj_get_first_not_deleting_child(obj) == child) break;
+#endif
         child = lv_obj_get_first_not_deleting_child(obj);
     }
     /*Just to remove scroll animations if any*/
@@ -670,12 +676,20 @@ static void obj_delete_core(lv_obj_t * obj)
     if(obj->is_deleting)
         return;
 
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_t guard;
+    lv_execution_context_t owner = obj->execution_context;
+    if(!lv_execution_context_guard_enter(&guard, owner)) return;
+#endif
     obj->is_deleting = true;
 
     /*Let the user free the resources used in `LV_EVENT_DELETE`*/
     lv_result_t res = lv_obj_send_event(obj, LV_EVENT_DELETE, NULL);
     if(res == LV_RESULT_INVALID) {
         obj->is_deleting = false;
+#if LV_USE_EXECUTION_CONTEXT
+        lv_execution_context_guard_leave(&guard);
+#endif
         return;
     }
 
@@ -686,6 +700,13 @@ static void obj_delete_core(lv_obj_t * obj)
     lv_obj_t * child = lv_obj_get_child(obj, 0);
     while(child) {
         obj_delete_core(child);
+#if LV_USE_EXECUTION_CONTEXT
+        if(lv_obj_get_child(obj, 0) == child) {
+            obj->is_deleting = false;
+            lv_execution_context_guard_leave(&guard);
+            return;
+        }
+#endif
         child = lv_obj_get_child(obj, 0);
     }
 
@@ -751,7 +772,14 @@ static void obj_delete_core(lv_obj_t * obj)
     }
 
     /*Free the object itself*/
+#if LV_USE_EXECUTION_CONTEXT
+    lv_obj_context_unregister(obj);
+#endif
     lv_free(obj);
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_release(owner);
+    lv_execution_context_guard_leave(&guard);
+#endif
 }
 
 static lv_obj_tree_walk_res_t walk_core(lv_obj_t * obj, lv_obj_tree_walk_cb_t cb, void * user_data)

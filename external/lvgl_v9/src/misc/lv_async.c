@@ -61,6 +61,9 @@ lv_result_t lv_async_call(lv_async_cb_t async_xcb, void * user_data)
     info->cb = async_xcb;
     info->user_data = user_data;
 
+#if LV_USE_EXECUTION_CONTEXT
+    timer->delete_cb = lv_free;
+#endif
     lv_timer_set_repeat_count(timer, 1);
     return LV_RESULT_OK;
 }
@@ -81,7 +84,9 @@ lv_result_t lv_async_call_cancel(lv_async_cb_t async_xcb, void * user_data)
             /*Match user function callback and user data*/
             if(info->cb == async_xcb && info->user_data == user_data) {
                 lv_timer_delete(timer);
+#if !LV_USE_EXECUTION_CONTEXT
                 lv_free(info);
+#endif
                 res = LV_RESULT_OK;
             }
         }
@@ -102,7 +107,9 @@ static void lv_async_timer_cb(lv_timer_t * timer)
     lv_async_info_t * info = (lv_async_info_t *)timer->user_data;
     lv_async_info_t info_save = *info;
     lv_timer_delete(timer);
+#if !LV_USE_EXECUTION_CONTEXT
     lv_free(info);
+#endif
 
     info_save.cb(info_save.user_data);
 }

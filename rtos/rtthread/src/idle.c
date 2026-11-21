@@ -177,10 +177,18 @@ __ROM_USED void rt_thread_idle_excute(void)
 
             /* invoke thread cleanup */
             if (thread->cleanup != RT_NULL)
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+                rt_thread_mem_context_invoke(thread, thread->cleanup);
+#else
                 thread->cleanup(thread);
+#endif
 
 #ifdef RT_USING_SIGNALS
             rt_thread_free_sig(thread);
+#endif
+
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+            rt_thread_mem_context_cleanup(thread);
 #endif
 
             /* if it's a system object, not delete it */
@@ -193,6 +201,9 @@ __ROM_USED void rt_thread_idle_excute(void)
 
                 /* enable interrupt */
                 rt_hw_interrupt_enable(lock);
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+                rt_thread_mem_context_post_change();
+#endif
 
                 return;
             }
@@ -211,6 +222,9 @@ __ROM_USED void rt_thread_idle_excute(void)
 
         /* enable interrupt */
         rt_hw_interrupt_enable(lock);
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+        rt_thread_mem_context_post_change();
+#endif
 
 #ifdef RT_USING_HEAP
         /* release thread's stack */

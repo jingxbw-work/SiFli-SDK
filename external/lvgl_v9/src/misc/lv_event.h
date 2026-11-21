@@ -17,6 +17,7 @@ extern "C" {
 #include "../lv_conf_internal.h"
 
 #include "lv_array.h"
+#include "lv_execution_context.h"
 
 /*********************
  *      DEFINES
@@ -127,6 +128,9 @@ typedef enum {
 
 typedef struct {
     lv_array_t array;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_array_t * active_array;        /**< Stack-owned header survives target deletion during dispatch. */
+#endif
     uint8_t is_traversing: 1;          /**< True: the list is being nested traversed */
     uint8_t has_marked_deleting: 1;    /**< True: the list has marked deleting objects
                                          when some of events are marked as deleting */

@@ -89,7 +89,17 @@ lv_result_t lv_obj_event_base(const lv_obj_class_t * class_p, lv_event_t * e)
     /*Call the actual event callback*/
     e->user_data = NULL;
     LV_PROFILER_EVENT_BEGIN_TAG(lv_event_code_get_name(e->code));
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_t guard;
+    if(e->code != LV_EVENT_DELETE &&
+       !lv_execution_context_is_open(((lv_obj_t *)e->current_target)->execution_context)) return LV_RESULT_OK;
+    if(!lv_execution_context_guard_enter(&guard, ((lv_obj_t *)e->current_target)->execution_context))
+        return LV_RESULT_INVALID;
+#endif
     base->event_cb(base, e);
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_leave(&guard);
+#endif
     LV_PROFILER_EVENT_END_TAG(lv_event_code_get_name(e->code));
 
     lv_result_t res = LV_RESULT_OK;

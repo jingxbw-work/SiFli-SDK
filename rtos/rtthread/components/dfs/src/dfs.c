@@ -144,7 +144,15 @@ static int fd_alloc(struct dfs_fdtable *fdt, int startfd)
         cnt = fdt->maxfd + 4;
         cnt = cnt > DFS_FD_MAX ? DFS_FD_MAX : cnt;
 
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+        /* The global table survives the task that first opens a file. */
+        rt_uint32_t context = rt_thread_mem_context_get(RT_NULL);
+        if (fdt == &_fdtab) rt_thread_mem_context_set(RT_NULL, 0);
+#endif
         fds = rt_realloc(fdt->fds, cnt * sizeof(struct dfs_fd *));
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+        if (fdt == &_fdtab) rt_thread_mem_context_set(RT_NULL, context);
+#endif
         if (fds == NULL) goto __exit; /* return fdt->maxfd */
 
         /* clean the new allocated fds */

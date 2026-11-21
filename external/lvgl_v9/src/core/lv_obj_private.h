@@ -15,6 +15,7 @@ extern "C" {
  *********************/
 
 #include "lv_obj.h"
+#include "../misc/lv_execution_context.h"
 
 /*********************
  *      DEFINES
@@ -76,11 +77,18 @@ struct _lv_obj_t {
     uint16_t h_layout   : 1;
     uint16_t w_layout   : 1;
     uint16_t is_deleting : 1;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t execution_context;
+    lv_obj_t * context_next;
+#endif
 };
 
 /**********************
  * GLOBAL PROTOTYPES
  **********************/
+#if LV_USE_EXECUTION_CONTEXT
+void lv_obj_context_unregister(lv_obj_t * obj);
+#endif
 
 /**********************
  *      MACROS

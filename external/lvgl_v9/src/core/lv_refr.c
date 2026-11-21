@@ -103,6 +103,18 @@ void lv_refr_now(lv_display_t * disp)
 }
 
 void lv_obj_redraw(lv_layer_t * layer, lv_obj_t * obj)
+#if LV_USE_EXECUTION_CONTEXT
+;
+static void obj_redraw_owned(lv_layer_t * layer, lv_obj_t * obj);
+void lv_obj_redraw(lv_layer_t * layer, lv_obj_t * obj)
+{
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_callback_enter(&guard, obj->execution_context)) return;
+    obj_redraw_owned(layer, obj);
+    lv_execution_context_guard_leave(&guard);
+}
+static void obj_redraw_owned(lv_layer_t * layer, lv_obj_t * obj)
+#endif
 {
     LV_PROFILER_REFR_BEGIN;
     lv_area_t clip_area_ori = layer->_clip_area;
@@ -486,6 +498,18 @@ lv_obj_t * lv_refr_get_top_obj(const lv_area_t * area_p, lv_obj_t * obj)
 
 
 void lv_obj_refr(lv_layer_t * layer, lv_obj_t * obj)
+#if LV_USE_EXECUTION_CONTEXT
+;
+static void obj_refr_owned(lv_layer_t * layer, lv_obj_t * obj);
+void lv_obj_refr(lv_layer_t * layer, lv_obj_t * obj)
+{
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_callback_enter(&guard, obj->execution_context)) return;
+    obj_refr_owned(layer, obj);
+    lv_execution_context_guard_leave(&guard);
+}
+static void obj_refr_owned(lv_layer_t * layer, lv_obj_t * obj)
+#endif
 {
     LV_ASSERT_NULL(layer);
     LV_ASSERT_NULL(obj);

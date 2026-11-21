@@ -258,7 +258,31 @@ menu "Memory Management"
         config RT_USING_MEMHEAP2
             bool "Using memheap2 implementation"
             default n
+        config RT_USING_MEMHEAP_OWNER
+            bool "Enable memheap ownership and admission hooks"
+            depends on !RT_USING_MEMHEAP2
+            default n
+            help
+                Store an opaque 32-bit owner token in each block and provide
+                bounded admission and physical allocation change callbacks.
+                Policy and descriptor storage are supplied by the caller.
         endif        
+
+    config RT_USING_THREAD_MEM_CONTEXT
+        bool "Enable inherited thread memory context"
+        default n
+        help
+            Add an opaque 32-bit context with inheritance and lifecycle hooks.
+            This does not replace thread user_data or the cleanup callback.
+
+    config RT_USING_MODULE_OBJECT_CONTEXT
+        bool "Enable explicit global object registration scopes"
+        depends on RT_USING_MODULE
+        default n
+        help
+            Allow a thread to explicitly create objects outside a module's
+            destruction list without changing its module identity or memory
+            context. Scopes are thread-local, nonallocating and nestable.
 
     choice
         prompt "Dynamic Memory Management"

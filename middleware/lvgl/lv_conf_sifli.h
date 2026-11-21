@@ -14,6 +14,18 @@
 #include "lv_conf_kconfig_remap_v9.h"
 #include "lv_conf_kconfig_remap_v8.h"
 
+#ifndef LV_USE_EXECUTION_CONTEXT
+    #ifdef CONFIG_LV_USE_EXECUTION_CONTEXT
+        #define LV_USE_EXECUTION_CONTEXT CONFIG_LV_USE_EXECUTION_CONTEXT
+    #else
+        #define LV_USE_EXECUTION_CONTEXT 0
+    #endif
+#endif
+
+#if LV_USE_EXECUTION_CONTEXT && (!defined(RT_USING_MEMHEAP_OWNER) || !defined(RT_USING_THREAD_MEM_CONTEXT))
+    #error "LV_USE_EXECUTION_CONTEXT requires memory owner and thread context support"
+#endif
+
 #if 1//def __RTTHREAD__
 
     #define LV_RTTHREAD_INCLUDE <rtthread.h>

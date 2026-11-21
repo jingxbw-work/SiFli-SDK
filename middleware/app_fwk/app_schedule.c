@@ -8,6 +8,7 @@
  *********************/
 
 #include "gui_app_int.h"
+#include "gui_app_context.h"
 
 #define DEFAULT_MAIN_APP_ID  "Main"
 typedef enum
@@ -965,10 +966,19 @@ static void app_subpage_do(gui_runing_app_t *p_app, subpage_node_t *subpage, gui
         schedule_page = &subpage->node;
         uint32_t tick_cnt, tick_start = rt_tick_get();
 
-        if (sche_subpage_func)
-            sche_subpage_func(subpage->msg_handler, msg_id, p_app->id, subpage->name);
-        else
-            subpage->msg_handler(msg_id, p_app->id);
+        uint32_t previous_context = gui_app_context_enter(p_app->id, subpage);
+        if (previous_context != UINT32_MAX)
+        {
+            if (msg_id == GUI_APP_MSG_ONRESUME)
+                gui_app_context_page_active(p_app->id, subpage, true);
+            if (sche_subpage_func)
+                sche_subpage_func(subpage->msg_handler, msg_id, p_app->id, subpage->name);
+            else
+                subpage->msg_handler(msg_id, p_app->id);
+            if (msg_id == GUI_APP_MSG_ONPAUSE || msg_id == GUI_APP_MSG_ONSTOP)
+                gui_app_context_page_active(p_app->id, subpage, false);
+            gui_app_context_leave(previous_context);
+        }
 
         tick_cnt = tick_elaps(tick_start);
         subpage->tick_cnt += tick_cnt;
@@ -1041,8 +1051,15 @@ static int app_do(gui_runing_app_t *p_app, app_exe_enum op)
     case APP_EXEC_RESTART:
     {
         printf_intent(&p_app->param);
-        ret_v = p_app->entry_f(&p_app->param);
+        uint32_t previous_context = gui_app_context_enter(p_app->id, NULL);
+        if (previous_context == UINT32_MAX) ret_v = -RT_ENOMEM;
+        else
+        {
+            ret_v = p_app->entry_f(&p_app->param);
+            gui_app_context_leave(previous_context);
+        }
         p_app->state = app_st_running;
+        if (ret_v && op == APP_EXEC_START) gui_app_context_start_failed(p_app->id, ret_v);
     }
     break;
 
@@ -1808,6 +1825,7 @@ static uint32_t schedule_subpage(void)
             cur_app = cur_page->parent;
 
             app_sche_d("app[%s] remove&free page[%s] %x", cur_app->id, cur_page->name, cur_page);
+            gui_app_context_page_destroyed(cur_app->id, cur_page);
             app_sche_free(cur_page);
         }
 

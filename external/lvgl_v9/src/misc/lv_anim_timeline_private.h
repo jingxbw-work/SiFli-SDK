@@ -50,6 +50,12 @@ struct _lv_anim_timeline_t {
 
     /** For any custom data*/
     void * user_data;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t execution_context;
+    lv_anim_timeline_t * context_next;
+    uint32_t execution_depth;
+    bool pending_delete;
+#endif
 };
 
 /**********************

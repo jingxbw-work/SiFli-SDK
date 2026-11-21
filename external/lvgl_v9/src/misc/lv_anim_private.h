@@ -30,6 +30,9 @@ typedef struct {
     bool anim_vsync_registered;
     lv_timer_t * timer;
     lv_ll_t anim_ll;
+#if LV_USE_EXECUTION_CONTEXT
+    bool context_running;
+#endif
 } lv_anim_state_t;
 
 /**********************

@@ -11,6 +11,7 @@
 #include "../stdlib/lv_mem.h"
 #include "lv_assert.h"
 #include "lv_types.h"
+#include "lv_execution_context_private.h"
 
 /*********************
  *      DEFINES
@@ -39,6 +40,9 @@ static lv_event_dsc_t ** event_array_at(lv_event_list_t * list, uint32_t index);
 /**********************
  *  STATIC VARIABLES
  **********************/
+#if LV_USE_EXECUTION_CONTEXT
+static lv_event_dsc_t * context_events;
+#endif
 
 /**********************
  *      MACROS
@@ -105,6 +109,9 @@ lv_result_t lv_event_send(lv_event_list_t * list, lv_event_t * e, bool preproces
 
     /* Dealing with the problem of nested event deletion event */
     const bool is_traversing = list->is_traversing;
+#if LV_USE_EXECUTION_CONTEXT
+    if(!is_traversing) list->active_array = &back_array_head;
+#endif
     list->is_traversing = true;
 
     lv_result_t res = LV_RESULT_OK;
@@ -118,7 +125,18 @@ lv_result_t lv_event_send(lv_event_list_t * list, lv_event_t * e, bool preproces
         lv_event_code_t filter = dsc->filter & ~LV_EVENT_PREPROCESS;
         if(filter == LV_EVENT_ALL || filter == e->code) {
             e->user_data = dsc->user_data;
+#if LV_USE_EXECUTION_CONTEXT
+            lv_execution_context_guard_t guard;
+            if(e->code != LV_EVENT_DELETE && !lv_execution_context_is_open(dsc->execution_context)) continue;
+            if(!lv_execution_context_guard_enter(&guard, dsc->execution_context)) continue;
+#endif
             dsc->cb(e);
+#if LV_USE_EXECUTION_CONTEXT
+            lv_execution_context_guard_leave(&guard);
+#endif
+#if LV_USE_EXECUTION_CONTEXT
+            if(e->deleted) res = LV_RESULT_INVALID;
+#endif
             if(e->stop_processing) break;
 
             /*Stop if the object is deleted*/
@@ -133,6 +151,10 @@ lv_result_t lv_event_send(lv_event_list_t * list, lv_event_t * e, bool preproces
 
     if(e->deleted) cleanup_event_list_core(&back_array_head);
     else {
+#if LV_USE_EXECUTION_CONTEXT
+        list->array = back_array_head;
+        list->active_array = NULL;
+#endif
         list->is_traversing = false;
         cleanup_event_list(list);
     }
@@ -146,16 +168,36 @@ lv_event_dsc_t * lv_event_add(lv_event_list_t * list, lv_event_cb_t cb, lv_event
     lv_event_dsc_t * dsc = lv_malloc(sizeof(lv_event_dsc_t));
     LV_ASSERT_NULL(dsc);
 
+#if LV_USE_EXECUTION_CONTEXT
+    if(dsc == NULL) return NULL;
+    if(!lv_execution_context_acquire(&dsc->execution_context)) {
+        lv_free(dsc);
+        return NULL;
+    }
+#endif
     dsc->cb = cb;
     dsc->filter = filter;
     dsc->user_data = user_data;
 
+#if LV_USE_EXECUTION_CONTEXT
+    lv_array_t * array = list->active_array ? list->active_array : &list->array;
+    if(lv_array_size(array) == 0) lv_array_init(array, 1, sizeof(lv_event_dsc_t *));
+    if(!array->data || lv_array_push_back(array, &dsc) != LV_RESULT_OK) {
+        lv_execution_context_release(dsc->execution_context);
+        lv_free(dsc);
+        return NULL;
+    }
+    dsc->context_list = list;
+    dsc->context_next = context_events;
+    context_events = dsc;
+#else
     if(event_array_size(list) == 0) {
         /*event list hasn't been initialized.*/
         lv_array_init(&list->array, 1, sizeof(lv_event_dsc_t *));
     }
 
     lv_array_push_back(&list->array, &dsc);
+#endif
     return dsc;
 }
 
@@ -402,7 +444,18 @@ static void cleanup_event_list_core(lv_array_t * array)
     for(uint32_t i = 0; i < size; i++) {
         lv_event_dsc_t ** dsc_i = lv_array_at(array, i);
         lv_event_dsc_t ** dsc_kept = lv_array_at(array, kept_count);
-        if(event_is_marked_deleting(*dsc_i)) lv_free(*dsc_i);
+        if(event_is_marked_deleting(*dsc_i)) {
+#if LV_USE_EXECUTION_CONTEXT
+            lv_execution_context_t owner = (*dsc_i)->execution_context;
+            lv_event_dsc_t ** link = &context_events;
+            while(*link && *link != *dsc_i) link = &(*link)->context_next;
+            if(*link) *link = (*link)->context_next;
+#endif
+            lv_free(*dsc_i);
+#if LV_USE_EXECUTION_CONTEXT
+            lv_execution_context_release(owner);
+#endif
+        }
         else {
             *dsc_kept = *dsc_i;
             kept_count++;
@@ -434,9 +487,29 @@ static bool event_is_marked_deleting(lv_event_dsc_t * dsc)
 }
 static uint32_t event_array_size(lv_event_list_t * list)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    if(list->active_array) return lv_array_size(list->active_array);
+#endif
     return lv_array_size(&list->array);
 }
 static lv_event_dsc_t ** event_array_at(lv_event_list_t * list, uint32_t index)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    if(list->active_array) return lv_array_at(list->active_array, index);
+#endif
     return lv_array_at(&list->array, index);
 }
+
+#if LV_USE_EXECUTION_CONTEXT
+void lv_event_cancel_context(lv_execution_context_t owner)
+{
+    lv_event_dsc_t * dsc = context_events;
+    while(dsc) {
+        if(lv_execution_context_matches(dsc->execution_context, owner) && !event_is_marked_deleting(dsc)) {
+            lv_event_remove_dsc(dsc->context_list, dsc);
+            dsc = context_events;
+        }
+        else dsc = dsc->context_next;
+    }
+}
+#endif

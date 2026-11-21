@@ -15,6 +15,7 @@ extern "C" {
  *********************/
 
 #include "lv_timer.h"
+#include "lv_execution_context.h"
 
 /*********************
  *      DEFINES
@@ -35,6 +36,10 @@ struct _lv_timer_t {
     int32_t repeat_count;      /**< 1: One time;  -1 : infinity;  n>0: residual times */
     volatile int paused;
     uint32_t auto_delete : 1;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t execution_context;
+    void (*delete_cb)(void *); /**< Internal cleanup for owned async data. */
+#endif
 };
 
 typedef struct {
@@ -54,6 +59,9 @@ typedef struct {
 
     lv_timer_handler_resume_cb_t resume_cb;
     void * resume_data;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t resume_context;
+#endif
 } lv_timer_state_t;
 
 /**********************

@@ -15,6 +15,7 @@ extern "C" {
  *********************/
 
 #include "lv_group.h"
+#include "../misc/lv_execution_context.h"
 
 /*********************
  *      DEFINES
@@ -38,6 +39,12 @@ struct _lv_group_t {
                                                     like a sound or a scroll bounce) */
 
     void * user_data;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t execution_context;
+    lv_execution_context_t focus_context;
+    lv_execution_context_t edge_context;
+    bool context_deleting;
+#endif
 
     uint8_t frozen : 1;         /**< 1: can't focus to new object*/
     uint8_t editing : 1;        /**< 1: Edit mode, 0: Navigate mode*/

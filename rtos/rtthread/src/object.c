@@ -22,6 +22,54 @@
     #include <dlmodule.h>
 #endif
 
+#ifdef RT_USING_MODULE_OBJECT_CONTEXT
+rt_err_t rt_object_global_scope_enter(struct rt_object_global_scope *scope)
+{
+    rt_base_t level;
+    rt_thread_t thread = rt_thread_self();
+    if (!scope || !thread || rt_interrupt_get_nest()) return -RT_EINVAL;
+    level = rt_hw_interrupt_disable();
+    if (scope->thread)
+    {
+        rt_hw_interrupt_enable(level);
+        return -RT_EBUSY;
+    }
+    scope->thread = thread;
+    scope->previous = thread->object_global_scope;
+    thread->object_global_scope = scope;
+    rt_hw_interrupt_enable(level);
+    return RT_EOK;
+}
+RTM_EXPORT(rt_object_global_scope_enter);
+
+rt_err_t rt_object_global_scope_leave(struct rt_object_global_scope *scope)
+{
+    rt_base_t level;
+    rt_thread_t thread = rt_thread_self();
+    if (!scope || !thread || rt_interrupt_get_nest()) return -RT_EINVAL;
+    level = rt_hw_interrupt_disable();
+    if (scope->thread != thread || thread->object_global_scope != scope)
+    {
+        rt_hw_interrupt_enable(level);
+        return -RT_EINVAL;
+    }
+    thread->object_global_scope = scope->previous;
+    scope->thread = RT_NULL;
+    scope->previous = RT_NULL;
+    rt_hw_interrupt_enable(level);
+    return RT_EOK;
+}
+RTM_EXPORT(rt_object_global_scope_leave);
+
+static struct rt_dlmodule *_object_module_self(void)
+{
+    rt_thread_t thread = rt_thread_self();
+    if (thread && thread->object_global_scope && !rt_interrupt_get_nest())
+        return RT_NULL;
+    return dlmodule_self();
+}
+#endif
+
 #if defined(SF32LB58X) && defined(SOC_BF0_LCPU) && defined(LCPU_CONFIG_V2)
 
 extern struct rt_object_information rt_object_container_rom[];
@@ -263,7 +311,11 @@ __ROM_USED void rt_object_init(struct rt_object         *object,
     struct rt_list_node *node = RT_NULL;
     struct rt_object_information *information;
 #ifdef RT_USING_MODULE
+#ifdef RT_USING_MODULE_OBJECT_CONTEXT
+    struct rt_dlmodule *module = _object_module_self();
+#else
     struct rt_dlmodule *module = dlmodule_self();
+#endif
 #endif
 
     /* get object information */
@@ -307,6 +359,9 @@ __ROM_USED void rt_object_init(struct rt_object         *object,
     else
 #endif
     {
+#ifdef RT_USING_MODULE_OBJECT_CONTEXT
+        object->module_id = RT_NULL;
+#endif
         /* insert object into information object list */
         rt_list_insert_after(&(information->object_list), &(object->list));
     }
@@ -358,7 +413,11 @@ __ROM_USED rt_object_t rt_object_allocate(enum rt_object_class_type type, const 
     register rt_base_t temp;
     struct rt_object_information *information;
 #ifdef RT_USING_MODULE
+#ifdef RT_USING_MODULE_OBJECT_CONTEXT
+    struct rt_dlmodule *module = _object_module_self();
+#else
     struct rt_dlmodule *module = dlmodule_self();
+#endif
 #endif
 
     RT_DEBUG_NOT_IN_INTERRUPT;

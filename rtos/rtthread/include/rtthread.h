@@ -57,6 +57,27 @@ rt_bool_t rt_object_is_systemobject(rt_object_t object);
 rt_uint8_t rt_object_get_type(rt_object_t object);
 rt_object_t rt_object_find(const char *name, rt_uint8_t type);
 
+#ifdef RT_USING_MODULE_OBJECT_CONTEXT
+#ifndef RT_USING_MODULE
+#error "RT_USING_MODULE_OBJECT_CONTEXT requires RT_USING_MODULE"
+#endif
+struct rt_object_global_scope
+{
+    rt_thread_t thread;
+    struct rt_object_global_scope *previous;
+};
+/* Explicitly register newly created objects globally, outside a module's
+ * destruction list. Zero-initialize each scope and keep it alive until leave.
+ * Nested scopes must leave on the same thread in reverse order. Invalid enter
+ * or leave returns an error without changing the scope. Not callable in ISR.
+ * Does not change thread->module_id, dlmodule_self(), code lifetime, memory
+ * ownership, or any existing object. New threads do not inherit the scope
+ * pointer; their own registered module_id determines subsequent ownership.
+ * Callers must ensure all globally registered callbacks/code outlive objects. */
+rt_err_t rt_object_global_scope_enter(struct rt_object_global_scope *scope);
+rt_err_t rt_object_global_scope_leave(struct rt_object_global_scope *scope);
+#endif
+
 #ifdef RT_USING_HOOK
 void rt_object_attach_sethook(void (*hook)(struct rt_object *object));
 void rt_object_detach_sethook(void (*hook)(struct rt_object *object));
@@ -190,6 +211,44 @@ int  rt_thread_kill(rt_thread_t tid, int sig);
 void rt_thread_suspend_sethook(void (*hook)(rt_thread_t thread));
 void rt_thread_resume_sethook(void (*hook)(rt_thread_t thread));
 void rt_thread_inited_sethook(void (*hook)(rt_thread_t thread));
+#endif
+
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+enum rt_thread_mem_context_reason
+{
+    RT_THREAD_MEM_CONTEXT_INIT = 0,
+    RT_THREAD_MEM_CONTEXT_SET,
+    RT_THREAD_MEM_CONTEXT_CLEANUP
+};
+
+/* NULL selects the current thread. get returns a borrowed token, or zero
+ * before scheduling. set accepts the current thread or an unstarted thread;
+ * callers must serialize startup against changing another thread's context.
+ * A scope restoring an old context must retain that context independently. */
+rt_uint32_t rt_thread_mem_context_get(rt_thread_t thread);
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
+rt_err_t rt_thread_mem_context_set(rt_thread_t thread, rt_uint32_t context);
+#endif
+/* Called after updating the field, with interrupts disabled. Overrides must
+ * be bounded, nonallocating and nonblocking. INIT acquires the inherited
+ * context, SET replaces it, and CLEANUP releases it after thread cleanup.
+ * Context cleanup does not indicate that the stack or TCB has been freed. */
+void rt_thread_mem_context_changed(rt_thread_t thread,
+                                  enum rt_thread_mem_context_reason reason,
+                                  rt_uint32_t old_context,
+                                  rt_uint32_t new_context);
+/* Internal thread teardown entry, also used by the idle reaper. */
+void rt_thread_mem_context_cleanup(rt_thread_t thread);
+/* Optional callback boundary. The target thread still owns its context here.
+ * A platform override installs that context for callback(thread), then restores
+ * the executor's context. The original teardown IRQ/scheduler guards remain;
+ * this hook must not change the cleanup callback's blocking constraints. */
+void rt_thread_mem_context_invoke(rt_thread_t thread, void (*callback)(rt_thread_t));
+/* Runs after the SDK's context/lifecycle IRQ guard is restored. A caller's
+ * outer IRQ or scheduler guard may still be held; defer dispatch in that case.
+ * Bounded, nonallocating, nonblocking notification only; no business callbacks.
+ * Lifecycle exits may call this again to flush changes deferred by cleanup. */
+void rt_thread_mem_context_post_change(void);
 #endif
 
 /*
@@ -358,6 +417,101 @@ rt_err_t rt_memheap_init(struct rt_memheap *memheap,
                          rt_size_t         size);
 rt_err_t rt_memheap_detach(struct rt_memheap *heap);
 void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size);
+#ifndef RT_USING_MEMHEAP2
+/* Policy and optional tracing are selected independently per heap. */
+#define RT_MEMHEAP_FIT_BOUNDED_16 1u
+#define RT_MEMHEAP_FIT_TRACE      2u
+struct rt_memheap_fit_sample
+{
+    rt_uint32_t nodes, extra_nodes, lock_cycles;
+    rt_bool_t changed, allocated;
+};
+unsigned rt_memheap_fit_flags(const struct rt_memheap *heap);
+rt_uint32_t rt_memheap_fit_clock(void);
+void rt_memheap_fit_report(const struct rt_memheap *heap,
+                           const struct rt_memheap_fit_sample *sample);
+#endif
+#ifdef RT_USING_MEMHEAP_OWNER
+#ifdef RT_USING_MEMHEAP2
+#error "RT_USING_MEMHEAP_OWNER requires the original memheap implementation"
+#endif
+enum rt_memheap_owner_operation
+{
+    RT_MEMHEAP_OWNER_ALLOC = 0,
+    RT_MEMHEAP_OWNER_REALLOC_INPLACE,
+    RT_MEMHEAP_OWNER_REALLOC_ALLOC,
+    RT_MEMHEAP_OWNER_FREE,
+    RT_MEMHEAP_OWNER_TRANSFER
+};
+
+struct rt_memheap_owner_event
+{
+    enum rt_memheap_owner_operation operation;
+    struct rt_memheap *heap;
+    struct rt_memheap *old_heap;
+    void *ptr;
+    void *old_ptr;
+    rt_uint32_t owner;
+    rt_size_t requested;
+    rt_size_t size;
+    rt_size_t capacity;
+    rt_size_t physical;
+    rt_size_t old_size;
+    rt_size_t old_capacity;
+    rt_size_t old_physical;
+    rt_size_t available_before;
+    rt_size_t available_after;
+};
+
+/* Resolve an existing descriptor before taking any heap lock. Zero is the
+ * default token. Failure aborts a new allocation without reserving resources.
+ * Non-NULL realloc and free use the original block's token instead. */
+rt_err_t rt_memheap_owner_resolve(rt_uint32_t *owner);
+/* Called under the affected heap's lock, after selecting the exact layout and
+ * before changing it. Must atomically admit/reserve or reject without effects.
+ * Success is followed by exactly one notify, with no intervening fallible step.
+ * FREE never calls try_change. Overrides must be bounded, nonallocating and
+ * nonblocking, and must not acquire a manager mutex or call an allocator. */
+rt_err_t rt_memheap_owner_try_change(const struct rt_memheap_owner_event *event);
+/* Called under the heap lock after mutation; cannot fail. ALLOC and
+ * REALLOC_ALLOC add the full new physical size; REALLOC_ALLOC's old fields
+ * describe a still-live source and MUST NOT be subtracted. REALLOC_INPLACE
+ * adjusts the old/new difference. FREE removes old_physical only after actual
+ * release, including deferred frees. No aggregate moving-realloc event follows.
+ * requested is the raw new request (zero for FREE); size/old_size are the
+ * allocator's normalized sizes, not historical raw requests. capacity includes
+ * unsplit slop; physical includes the aligned header. available_before/after
+ * describe only heap, including free-header creation/coalescing effects; after
+ * is predicted in try_change and actual in notify. Unused old/new fields are
+ * zero. Event storage is borrowed; neither callback may dereference candidate
+ * or released pointers, retain the event, allocate, block or reenter a heap. */
+void rt_memheap_owner_notify(const struct rt_memheap_owner_event *event);
+/* Called after a committed change/transfer and release of this heap's lock.
+ * Nested/moving realloc may call it for each committed block change. This is
+ * only a bounded, nonallocating, nonblocking wakeup opportunity; do not invoke
+ * business callbacks or reenter allocators. The platform may coalesce changes.
+ * Caller-owned IRQ/scheduler/other locks are not released by this allocator. */
+void rt_memheap_owner_post_change(void);
+/* Transfer a live block without moving it. The caller must exclusively own
+ * the block. Equal tokens succeed without a callback; NULL is invalid.
+ * try_transfer runs under the heap lock and atomically transfers accounting.
+ * On success only the header token is changed; there is no notify. On failure
+ * neither accounting nor the token may change. The event has TRANSFER type,
+ * owner is the old token, old/new block fields are equal, requested is zero,
+ * and available_before == available_after. The same callback restrictions as
+ * try_change apply. The default weak callback accepts the transfer. */
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
+rt_err_t rt_memheap_owner_transfer(void *ptr, rt_uint32_t new_owner);
+#endif
+/* Same exclusive-block contract, but never waits for the heap lock. Lock
+ * contention returns its error without invoking the hook or changing owner.
+ * This remains a thread-context API, not an interrupt-service API. */
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
+rt_err_t rt_memheap_owner_transfer_try(void *ptr, rt_uint32_t new_owner);
+#endif
+rt_err_t rt_memheap_owner_try_transfer(const struct rt_memheap_owner_event *event,
+                                     rt_uint32_t new_owner);
+#endif
 #if defined(RT_USING_HOOK) && !defined(RT_USING_MEMHEAP2)
 enum rt_memheap_alloc_failure_phase
 {

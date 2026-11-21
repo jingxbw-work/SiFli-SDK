@@ -7,6 +7,7 @@
  *      INCLUDES
  *********************/
 #include "lv_anim_private.h"
+#include "lv_execution_context_private.h"
 
 #include "../core/lv_global.h"
 #include "../tick/lv_tick.h"
@@ -49,6 +50,9 @@ static void lv_anim_pause_for_internal(lv_anim_t * a, uint32_t ms);
 static void resolve_time(lv_anim_t * a);
 static bool remove_concurrent_anims(const lv_anim_t * a_current);
 static void remove_anim(void * a);
+#if LV_USE_EXECUTION_CONTEXT
+static void anim_execution_end(lv_anim_t * a);
+#endif
 
 /**********************
  *  STATIC VARIABLES
@@ -69,20 +73,34 @@ static void remove_anim(void * a);
 
 void lv_anim_core_init(void)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_guard_enter(&guard, 0)) return;
+#endif
     lv_ll_init(anim_ll_p, sizeof(lv_anim_t));
     state.timer = lv_timer_create(anim_timer, LV_DEF_REFR_PERIOD, NULL);
     anim_mark_list_change(); /*Turn off the animation timer*/
     state.anim_list_changed = false;
     state.anim_run_round = false;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_leave(&guard);
+#endif
 }
 
 void lv_anim_core_deinit(void)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    lv_anim_timeline_context_deinit();
+#endif
     lv_anim_delete_all();
 }
 
 void lv_anim_enable_vsync_mode(bool enable)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_guard_enter(&guard, 0)) return;
+#endif
     if(enable) {
         /* Remove animation timer, use vsync instead */
         if(state.timer) {
@@ -103,6 +121,9 @@ void lv_anim_enable_vsync_mode(bool enable)
     }
 
     anim_mark_list_change();
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_leave(&guard);
+#endif
 }
 
 void lv_anim_init(lv_anim_t * a)
@@ -120,19 +141,52 @@ lv_anim_t * lv_anim_start(const lv_anim_t * a)
 {
     LV_TRACE_ANIM("begin");
 
+#if LV_USE_EXECUTION_CONTEXT
+    /*The caller's template may itself be a running animation deleted by a callback.*/
+    lv_anim_t template = *a;
+    bool self_var = a->var == a;
+    a = &template;
+    lv_execution_context_t owner;
+    if(!lv_execution_context_acquire(&owner)) return NULL;
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_guard_enter(&guard, owner)) {
+        lv_execution_context_release(owner);
+        return NULL;
+    }
+#endif
     /*Do not let two animations for the same 'var' with the same 'exec_cb'*/
     if(a->early_apply && (a->exec_cb || a->custom_exec_cb)) {
         remove_concurrent_anims(a);
     }
 
+#if LV_USE_EXECUTION_CONTEXT
+    if(!lv_execution_context_is_open(owner)) {
+        lv_execution_context_release(owner);
+        lv_execution_context_guard_leave(&guard);
+        return NULL;
+    }
+#endif
     /*Add the new animation to the animation linked list*/
     lv_anim_t * new_anim = lv_ll_ins_head(anim_ll_p);
     LV_ASSERT_MALLOC(new_anim);
-    if(new_anim == NULL) return NULL;
+    if(new_anim == NULL) {
+#if LV_USE_EXECUTION_CONTEXT
+        lv_execution_context_release(owner);
+        lv_execution_context_guard_leave(&guard);
+#endif
+        return NULL;
+    }
 
     /*Initialize the animation descriptor*/
     lv_memcpy(new_anim, a, sizeof(lv_anim_t));
+#if LV_USE_EXECUTION_CONTEXT
+    new_anim->execution_context = owner;
+    new_anim->execution_depth = 1;
+    new_anim->pending_delete = false;
+    if(self_var) new_anim->var = new_anim;
+#else
     if(a->var == a) new_anim->var = new_anim;
+#endif
     new_anim->run_round = state.anim_run_round;
     new_anim->last_timer_run = lv_tick_get();
     new_anim->is_paused = false;
@@ -141,6 +195,9 @@ lv_anim_t * lv_anim_start(const lv_anim_t * a)
     if(new_anim->early_apply) {
         if(new_anim->get_value_cb) {
             int32_t v_ofs = new_anim->get_value_cb(new_anim);
+#if LV_USE_EXECUTION_CONTEXT
+            if(new_anim->pending_delete || !lv_execution_context_is_open(owner)) goto start_done;
+#endif
             new_anim->start_value += v_ofs;
             new_anim->end_value += v_ofs;
 
@@ -149,9 +206,15 @@ lv_anim_t * lv_anim_start(const lv_anim_t * a)
         resolve_time(new_anim);
 
         new_anim->current_value = new_anim->path_cb(new_anim);
+#if LV_USE_EXECUTION_CONTEXT
+        if(new_anim->pending_delete || !lv_execution_context_is_open(owner)) goto start_done;
+#endif
         if(new_anim->exec_cb) {
             new_anim->exec_cb(new_anim->var, new_anim->current_value);
         }
+#if LV_USE_EXECUTION_CONTEXT
+        if(new_anim->pending_delete || !lv_execution_context_is_open(owner)) goto start_done;
+#endif
         if(new_anim->custom_exec_cb) {
             new_anim->custom_exec_cb(new_anim, new_anim->current_value);
         }
@@ -159,10 +222,20 @@ lv_anim_t * lv_anim_start(const lv_anim_t * a)
 
     /*Creating an animation changed the linked list.
      *It's important if it happens in a ready callback. (see `anim_timer`)*/
+#if LV_USE_EXECUTION_CONTEXT
+start_done:
+#endif
     anim_mark_list_change();
 
     LV_TRACE_ANIM("finished");
+#if LV_USE_EXECUTION_CONTEXT
+    lv_anim_t * result = new_anim->pending_delete ? NULL : new_anim;
+    anim_execution_end(new_anim);
+    lv_execution_context_guard_leave(&guard);
+    return result;
+#else
     return new_anim;
+#endif
 }
 
 uint32_t lv_anim_get_playtime(const lv_anim_t * a)
@@ -204,7 +277,11 @@ bool lv_anim_delete(void * var, lv_anim_exec_xcb_t exec_cb)
 
 void lv_anim_delete_all(void)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    while(lv_ll_get_head(anim_ll_p)) remove_anim(lv_ll_get_head(anim_ll_p));
+#else
     lv_ll_clear_custom(anim_ll_p, remove_anim);
+#endif
     anim_mark_list_change();
 }
 
@@ -566,12 +643,24 @@ void lv_anim_resume(lv_anim_t * a)
 static void anim_timer(lv_timer_t * param)
 {
     LV_UNUSED(param);
+#if LV_USE_EXECUTION_CONTEXT
+    if(state.context_running) return;
+    state.context_running = true;
+#endif
 
     /*Flip the run round*/
     state.anim_run_round = state.anim_run_round ? false : true;
 
     lv_anim_t * a = lv_ll_get_head(anim_ll_p);
     while(a != NULL) {
+#if LV_USE_EXECUTION_CONTEXT
+        lv_execution_context_guard_t guard;
+        if(!lv_execution_context_callback_enter(&guard, a->execution_context)) {
+            a = lv_ll_get_next(anim_ll_p, a);
+            continue;
+        }
+        a->execution_depth++;
+#endif
         uint32_t elaps = lv_tick_elaps(a->last_timer_run);
 
         if(a->is_paused) {
@@ -603,6 +692,9 @@ static void anim_timer(lv_timer_t * param)
 
                 if(a->early_apply == 0 && a->get_value_cb) {
                     int32_t v_ofs = a->get_value_cb(a);
+#if LV_USE_EXECUTION_CONTEXT
+                    if(a->pending_delete || !lv_execution_context_is_open(a->execution_context)) goto timer_done;
+#endif
                     a->start_value += v_ofs;
                     a->end_value += v_ofs;
                 }
@@ -610,10 +702,16 @@ static void anim_timer(lv_timer_t * param)
                 resolve_time(a);
 
                 if(a->start_cb) a->start_cb(a);
+#if LV_USE_EXECUTION_CONTEXT
+                if(a->pending_delete || !lv_execution_context_is_open(a->execution_context)) goto timer_done;
+#endif
                 a->start_cb_called = 1;
 
                 /*Do not let two animations for the same 'var' with the same 'exec_cb'*/
                 remove_concurrent_anims(a);
+#if LV_USE_EXECUTION_CONTEXT
+                if(a->pending_delete || !lv_execution_context_is_open(a->execution_context)) goto timer_done;
+#endif
             }
 
             if(a->act_time >= 0) {
@@ -623,12 +721,21 @@ static void anim_timer(lv_timer_t * param)
                 int32_t act_time_before_exec = a->act_time;
                 int32_t new_value;
                 new_value = a->path_cb(a);
+#if LV_USE_EXECUTION_CONTEXT
+                if(a->pending_delete || !lv_execution_context_is_open(a->execution_context)) goto timer_done;
+#endif
 
                 if(new_value != a->current_value) {
                     a->current_value = new_value;
                     /*Apply the calculated value*/
                     if(a->exec_cb) a->exec_cb(a->var, new_value);
+#if LV_USE_EXECUTION_CONTEXT
+                    if(a->pending_delete || !lv_execution_context_is_open(a->execution_context)) goto timer_done;
+#endif
                     if(!state.anim_list_changed && a->custom_exec_cb) a->custom_exec_cb(a, new_value);
+#if LV_USE_EXECUTION_CONTEXT
+                    if(a->pending_delete || !lv_execution_context_is_open(a->execution_context)) goto timer_done;
+#endif
                 }
 
                 if(!state.anim_list_changed) {
@@ -644,14 +751,26 @@ static void anim_timer(lv_timer_t * param)
             }
         }
 
+#if LV_USE_EXECUTION_CONTEXT
+timer_done:;
+        lv_anim_t * current = a;
+        if(current->pending_delete) state.anim_list_changed = true;
+#endif
         /*If the linked list changed due to anim. delete then it's not safe to continue
          *the reading of the list from here -> start from the head*/
         if(state.anim_list_changed)
             a = lv_ll_get_head(anim_ll_p);
         else
             a = lv_ll_get_next(anim_ll_p, a);
+#if LV_USE_EXECUTION_CONTEXT
+        anim_execution_end(current);
+        lv_execution_context_guard_leave(&guard);
+#endif
     }
 
+#if LV_USE_EXECUTION_CONTEXT
+    state.context_running = false;
+#endif
 }
 
 /**
@@ -674,13 +793,18 @@ static void anim_completed_handler(lv_anim_t * a)
         /*Delete the animation from the list.
          * This way the `completed_cb` will see the animations like it's animation is already deleted*/
         lv_ll_remove(anim_ll_p, a);
+#if LV_USE_EXECUTION_CONTEXT
+        a->pending_delete = true;
+#endif
         /*Flag that the list has changed*/
         anim_mark_list_change();
 
         /*Call the callback function at the end*/
         if(a->completed_cb != NULL) a->completed_cb(a);
         if(a->deleted_cb != NULL) a->deleted_cb(a);
+#if !LV_USE_EXECUTION_CONTEXT
         lv_free(a);
+#endif
     }
     /*If the animation is not deleted then restart it*/
     else {
@@ -737,8 +861,15 @@ static void anim_mark_list_change(void)
     }
 
     if(!state.anim_vsync_registered) {
+#if LV_USE_EXECUTION_CONTEXT
+        lv_execution_context_guard_t guard;
+        if(!lv_execution_context_guard_enter(&guard, 0)) return;
+#endif
         lv_display_register_vsync_event(NULL, anim_vsync_event, NULL);
         state.anim_vsync_registered = true;
+#if LV_USE_EXECUTION_CONTEXT
+        lv_execution_context_guard_leave(&guard);
+#endif
     }
 }
 
@@ -795,9 +926,13 @@ static bool remove_concurrent_anims(const lv_anim_t * a_current)
            (a->var == a_current->var) &&
            ((a->exec_cb && a->exec_cb == a_current->exec_cb)
             /*|| (a->custom_exec_cb && a->custom_exec_cb == a_current->custom_exec_cb)*/)) {
+#if LV_USE_EXECUTION_CONTEXT
+            remove_anim(a);
+#else
             lv_ll_remove(anim_ll_p, a);
             if(a->deleted_cb != NULL) a->deleted_cb(a);
             lv_free(a);
+#endif
             /*Read by `anim_timer`. It need to know if a delete occurred in the linked list*/
             anim_mark_list_change();
 
@@ -816,7 +951,49 @@ static bool remove_concurrent_anims(const lv_anim_t * a_current)
 static void remove_anim(void * a)
 {
     lv_anim_t * anim = a;
+#if LV_USE_EXECUTION_CONTEXT
+    if(anim->pending_delete) return;
+    lv_execution_context_guard_t guard;
+    bool entered = lv_execution_context_guard_enter(&guard, anim->execution_context);
+    anim->execution_depth++;
+    anim->pending_delete = true;
+#endif
     lv_ll_remove(anim_ll_p, a);
+#if LV_USE_EXECUTION_CONTEXT
+    anim_mark_list_change();
+#endif
+#if LV_USE_EXECUTION_CONTEXT
+    if(entered && anim->deleted_cb != NULL) anim->deleted_cb(anim);
+#else
     if(anim->deleted_cb != NULL) anim->deleted_cb(anim);
+#endif
+#if LV_USE_EXECUTION_CONTEXT
+    anim_execution_end(anim);
+    lv_execution_context_guard_leave(&guard);
+#else
     lv_free(a);
+#endif
 }
+
+#if LV_USE_EXECUTION_CONTEXT
+static void anim_execution_end(lv_anim_t * a)
+{
+    if(--a->execution_depth == 0 && a->pending_delete) {
+        lv_execution_context_t owner = a->execution_context;
+        lv_free(a);
+        lv_execution_context_release(owner);
+    }
+}
+
+void lv_anim_cancel_context(lv_execution_context_t owner)
+{
+    lv_anim_t * a = lv_ll_get_head(anim_ll_p);
+    while(a) {
+        if(lv_execution_context_matches(a->execution_context, owner)) {
+            remove_anim(a);
+            a = lv_ll_get_head(anim_ll_p);
+        }
+        else a = lv_ll_get_next(anim_ll_p, a);
+    }
+}
+#endif

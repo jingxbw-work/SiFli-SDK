@@ -12,6 +12,7 @@
 #include "../display/lv_display.h"
 #include "../display/lv_display_private.h"
 #include "../stdlib/lv_string.h"
+#include "../misc/lv_execution_context_private.h"
 
 /*********************
  *      DEFINES
@@ -35,6 +36,9 @@ static uint32_t get_instance_size(const lv_obj_class_t * class_p);
 /**********************
  *  STATIC VARIABLES
  **********************/
+#if LV_USE_EXECUTION_CONTEXT
+static lv_obj_t * context_objects;
+#endif
 
 /**********************
  *      MACROS
@@ -50,6 +54,12 @@ lv_obj_t * lv_obj_class_create_obj(const lv_obj_class_t * class_p, lv_obj_t * pa
     uint32_t s = get_instance_size(class_p);
     lv_obj_t * obj = lv_malloc_zeroed(s);
     if(obj == NULL) return NULL;
+#if LV_USE_EXECUTION_CONTEXT
+    if(!lv_execution_context_acquire(&obj->execution_context)) {
+        lv_free(obj);
+        return NULL;
+    }
+#endif
     obj->class_p = class_p;
     obj->parent = parent;
 
@@ -59,6 +69,9 @@ lv_obj_t * lv_obj_class_create_obj(const lv_obj_class_t * class_p, lv_obj_t * pa
         lv_display_t * disp = lv_display_get_default();
         if(!disp) {
             LV_LOG_WARN("No display created yet. No place to assign the new screen");
+#if LV_USE_EXECUTION_CONTEXT
+            lv_execution_context_release(obj->execution_context);
+#endif
             lv_free(obj);
             return NULL;
         }
@@ -70,6 +83,9 @@ lv_obj_t * lv_obj_class_create_obj(const lv_obj_class_t * class_p, lv_obj_t * pa
         lv_obj_t ** screens = lv_realloc(disp->screens, sizeof(lv_obj_t *) * (disp->screen_cnt + 1));
         LV_ASSERT_MALLOC(screens);
         if(screens == NULL) {
+#if LV_USE_EXECUTION_CONTEXT
+            lv_execution_context_release(obj->execution_context);
+#endif
             lv_free(obj);
             return NULL;
         }
@@ -98,6 +114,10 @@ lv_obj_t * lv_obj_class_create_obj(const lv_obj_class_t * class_p, lv_obj_t * pa
         parent->spec_attr->children[parent->spec_attr->child_cnt - 1] = obj;
     }
 
+#if LV_USE_EXECUTION_CONTEXT
+    obj->context_next = context_objects;
+    context_objects = obj;
+#endif
     return obj;
 }
 
@@ -105,6 +125,10 @@ void lv_obj_class_init_obj(lv_obj_t * obj)
 {
     if(obj == NULL) return;
 
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_callback_enter(&guard, obj->execution_context)) return;
+#endif
     lv_obj_mark_layout_as_dirty(obj);
     lv_obj_enable_style_refresh(false);
 
@@ -131,10 +155,17 @@ void lv_obj_class_init_obj(lv_obj_t * obj)
         /*Invalidate the area if not screen created*/
         lv_obj_invalidate(obj);
     }
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_leave(&guard);
+#endif
 }
 
 void lv_obj_destruct(lv_obj_t * obj)
 {
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_t guard;
+    if(!lv_execution_context_guard_enter(&guard, obj->execution_context)) return;
+#endif
     if(obj->class_p->destructor_cb) obj->class_p->destructor_cb(obj->class_p, obj);
 
     if(obj->class_p->base_class) {
@@ -144,6 +175,9 @@ void lv_obj_destruct(lv_obj_t * obj)
         /*Call the base class's destructor too*/
         lv_obj_destruct(obj);
     }
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_guard_leave(&guard);
+#endif
 }
 
 bool lv_obj_is_editable(lv_obj_t * obj)
@@ -202,3 +236,28 @@ static uint32_t get_instance_size(const lv_obj_class_t * class_p)
 
     return base->instance_size;
 }
+
+#if LV_USE_EXECUTION_CONTEXT
+void lv_obj_context_unregister(lv_obj_t * obj)
+{
+    lv_obj_t ** link = &context_objects;
+    while(*link && *link != obj) link = &(*link)->context_next;
+    if(*link) *link = obj->context_next;
+}
+
+void lv_obj_cancel_context(lv_execution_context_t owner)
+{
+    lv_obj_t * obj = context_objects;
+    while(obj) {
+        if(lv_execution_context_matches(obj->execution_context, owner) && !obj->is_deleting) {
+            lv_obj_t * candidate = obj;
+            lv_obj_delete(obj);
+            /*A delete event may veto deletion. Leave that reference alive.*/
+            obj = context_objects;
+            while(obj && obj != candidate) obj = obj->context_next;
+            obj = obj ? obj->context_next : context_objects;
+        }
+        else obj = obj->context_next;
+    }
+}
+#endif

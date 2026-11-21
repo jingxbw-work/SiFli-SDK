@@ -17,6 +17,9 @@
     #include "drv_wdt.h"
 #endif /* BSP_USING_WDT */
 #include "bf0_pm.h"
+#if defined(SOC_SF32LB57X) && defined(SOC_BF0_HCPU)
+#include <drivers/pm_idle_sample.h>
+#endif
 #include "drv_io.h"
 #include "drv_gpio.h"
 #ifdef USING_IPC_QUEUE
@@ -961,6 +964,98 @@ static void restore_interrupt_setting(void)
     }
 }
 
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+typedef struct
+{
+    uint32_t wfe_start;
+    uint32_t wfe_ticks, light_ticks, deep_ticks;
+    uint32_t wfe_count, light_count, deep_count;
+    uint32_t rejected[SIFLI_PM_IDLE_REJECT_COUNT];
+    rt_ubase_t last_veto;
+    bool wfe_pending;
+} idle_sample_t;
+
+RETM_BSS_SECT_BEGIN(idle_sample)
+static idle_sample_t idle_sample RETM_BSS_SECT(idle_sample);
+static volatile bool idle_sample_active RETM_BSS_SECT(idle_sample);
+RETM_BSS_SECT_END
+
+void sifli_pm_idle_sample_reject(enum sifli_pm_idle_reject reason, rt_ubase_t suspend_callback)
+{
+    if (!idle_sample_active) return;
+    ++idle_sample.rejected[reason];
+    if (reason == SIFLI_PM_IDLE_DEVICE) idle_sample.last_veto = suspend_callback;
+}
+
+void sifli_pm_idle_sample_finish_wfe(void)
+{
+    if (!idle_sample_active || !idle_sample.wfe_pending) return;
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (idle_sample.wfe_pending)
+    {
+        idle_sample.wfe_ticks += HAL_GTIMER_READ() - idle_sample.wfe_start;
+        idle_sample.wfe_pending = false;
+    }
+    rt_hw_interrupt_enable(level);
+}
+
+static unsigned long idle_sample_us(uint32_t ticks, uint32_t hz)
+{
+    return (unsigned long)((uint64_t)ticks * 1000000u / hz);
+}
+
+static void pm_idle_sample(int argc, char **argv)
+{
+    unsigned long duration = 5000;
+    if (argc == 2)
+    {
+        char *end;
+        duration = strtoul(argv[1], &end, 10);
+        if (*end) duration = 0;
+    }
+    if (argc > 2 || duration < 100 || duration > 15000)
+    {
+        rt_kprintf("usage: pm_idle_sample [100..15000 ms]\n");
+        return;
+    }
+
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (idle_sample_active)
+    {
+        rt_hw_interrupt_enable(level);
+        rt_kprintf("pm_idle_sample: busy\n");
+        return;
+    }
+    memset(&idle_sample, 0, sizeof(idle_sample));
+    uint32_t start = HAL_GTIMER_READ();
+    idle_sample_active = true;
+    rt_hw_interrupt_enable(level);
+
+    rt_thread_mdelay((rt_int32_t)duration);
+
+    level = rt_hw_interrupt_disable();
+    uint32_t total = HAL_GTIMER_READ() - start;
+    idle_sample_active = false;
+    idle_sample_t result = idle_sample;
+    rt_hw_interrupt_enable(level);
+
+    uint32_t hz = HAL_LPTIM_GetFreq();
+    uint32_t asleep = result.wfe_ticks + result.light_ticks + result.deep_ticks;
+    uint32_t run = total > asleep ? total - asleep : 0;
+    rt_kprintf("pm_idle_sample us total=%lu wfe=%lu light=%lu deep=%lu run_overhead=%lu\n",
+               idle_sample_us(total, hz), idle_sample_us(result.wfe_ticks, hz),
+               idle_sample_us(result.light_ticks, hz), idle_sample_us(result.deep_ticks, hz),
+               idle_sample_us(run, hz));
+    rt_kprintf("pm_idle_sample counts wfe=%lu light=%lu deep=%lu request=%lu policy=%lu device=%lu deadline=%lu last_veto=0x%08lx\n",
+               (unsigned long)result.wfe_count, (unsigned long)result.light_count,
+               (unsigned long)result.deep_count, (unsigned long)result.rejected[SIFLI_PM_IDLE_REQUEST],
+               (unsigned long)result.rejected[SIFLI_PM_IDLE_POLICY],
+               (unsigned long)result.rejected[SIFLI_PM_IDLE_DEVICE],
+               (unsigned long)result.rejected[SIFLI_PM_IDLE_DEADLINE], (unsigned long)result.last_veto);
+}
+MSH_CMD_EXPORT(pm_idle_sample, Sample HCPU idle and sleep time);
+#endif
+
 __WEAK void sifli_light_handler(void)
 {
     uint32_t dll1_freq;
@@ -989,6 +1084,9 @@ __WEAK void sifli_light_handler(void)
     HAL_HPAON_CLEAR_HP_ACTIVE();
     HAL_HPAON_EnterLightSleep(g_lscr);
 
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+    uint32_t sample_start = idle_sample_active ? HAL_GTIMER_READ() : 0;
+#endif
     __WFI();
     __NOP();
     __NOP();
@@ -1001,6 +1099,13 @@ __WEAK void sifli_light_handler(void)
     __NOP();
     __NOP();
 
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+    if (idle_sample_active)
+    {
+        idle_sample.light_ticks += HAL_GTIMER_READ() - sample_start;
+        ++idle_sample.light_count;
+    }
+#endif
     HAL_HPAON_SET_HP_ACTIVE();
     HAL_HPAON_CLEAR_POWER_MODE();
 
@@ -1077,6 +1182,9 @@ __WEAK int32_t sifli_deep_handler(void)
     //HAL_HPAON_DISABLE_PAD();
     HAL_HPAON_EnterDeepSleep(0);
 
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+    uint32_t sample_start = idle_sample_active ? HAL_GTIMER_READ() : 0;
+#endif
     __WFI();
     __NOP();
     __NOP();
@@ -1097,6 +1205,13 @@ __WEAK int32_t sifli_deep_handler(void)
 
 #endif // SF32LB52X    
 
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+    if (idle_sample_active)
+    {
+        idle_sample.deep_ticks += HAL_GTIMER_READ() - sample_start;
+        ++idle_sample.deep_count;
+    }
+#endif
     //HAL_HPAON_ENABLE_PAD();
     HAL_HPAON_CLEAR_POWER_MODE();
 
@@ -2385,6 +2500,14 @@ L1_RET_CODE_SECT(sifli_enter_idle, static void sifli_enter_idle(struct rt_pm *pm
 
 #endif /* BSP_PM_FREQ_SCALING  */
     {
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+        if (idle_sample_active)
+        {
+            idle_sample.wfe_start = HAL_GTIMER_READ();
+            idle_sample.wfe_pending = true;
+            ++idle_sample.wfe_count;
+        }
+#endif
 #ifdef PM_METRICS_ENABLED
         pm_stat.last_wfi_start_time = HAL_GTIMER_READ();
         pm_stat.last_wfi_start_time_valid = true;
@@ -2421,6 +2544,9 @@ MSH_CMD_EXPORT(freq_scale, freq scaling);
 
 static void sifli_exit_idle(struct rt_pm *pm)
 {
+#ifdef SIFLI_PM_IDLE_SAMPLE_ENABLED
+    sifli_pm_idle_sample_finish_wfe();
+#endif
 #if defined(BSP_PM_FREQ_SCALING) && !defined(PM_HW_DEEP_WFI_SUPPORT)
 #ifdef SOC_BF0_HCPU
     if (pm_freq_scaling_param.sys_clk_src > RCC_SYSCLK_HXT48)

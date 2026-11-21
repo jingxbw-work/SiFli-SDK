@@ -205,6 +205,13 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_PMU_RC10Kconfig(void)
 
 
 
+#if defined(SF32LB57X) && defined(SOC_BF0_HCPU)
+__WEAK uint32_t BSP_PMU_PrepareHibernate(void)
+{
+    return 0;
+}
+#endif
+
 #if defined(SF32LB52X) || defined(SF32LB57X)
     HAL_RAM_RET_CODE_SECT(HAL_PMU_EnterHibernate,  __HAL_ROM_USED void HAL_PMU_EnterHibernate(void))
 #else
@@ -252,6 +259,21 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_PMU_RC10Kconfig(void)
     /* clear and delay 100ms to make sure the pulse can be detected */
     hwp_pmuc->CR &= ~PMUC_CR_HIBER_EN;
     HAL_Delay(100);
+#if defined(SF32LB57X) && defined(SOC_BF0_HCPU)
+    uint32_t disable = BSP_PMU_PrepareHibernate() &
+                       (PMUC_PERI_LDO_EN_LDO18 | PMUC_PERI_LDO_EN_VDD33_LDO2 |
+                        PMUC_PERI_LDO_EN_VDD33_LDO3);
+    if (disable)
+    {
+        /* Discharge the rails during the transition, then release their
+         * output pull-downs while keeping the LDOs disabled in Hibernate. */
+        uint32_t discharge = disable << 2;
+        MODIFY_REG(hwp_pmuc->PERI_LDO, disable | discharge, discharge);
+        HAL_Delay_us(1000);
+        CLEAR_BIT(hwp_pmuc->PERI_LDO, discharge);
+    }
+    __DSB();
+#endif
     hwp_pmuc->CR |= PMUC_CR_HIBER_EN;
     /* while loop until system is down */
     while (1) {};

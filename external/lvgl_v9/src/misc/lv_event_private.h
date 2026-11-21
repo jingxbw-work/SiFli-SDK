@@ -15,6 +15,7 @@ extern "C" {
  *********************/
 
 #include "lv_event.h"
+#include "lv_execution_context.h"
 
 /*********************
  *      DEFINES
@@ -28,6 +29,11 @@ struct _lv_event_dsc_t {
     lv_event_cb_t cb;
     void * user_data;
     uint32_t filter;
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t execution_context;
+    lv_event_list_t * context_list;
+    lv_event_dsc_t * context_next;
+#endif
 };
 
 struct _lv_event_t {

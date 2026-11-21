@@ -15,6 +15,7 @@ extern "C" {
  *********************/
 #include "../lv_conf_internal.h"
 #include "lv_types.h"
+#include "lv_execution_context.h"
 #include "lv_math.h"
 #include "lv_timer.h"
 #include "lv_ll.h"
@@ -155,6 +156,11 @@ struct _lv_anim_t {
                                                * time animation timer executes), indicates this animation needs to be updated. */
     uint8_t start_cb_called : 1;              /**< Indicates that `start_cb` was already called */
     uint8_t early_apply  : 1;                 /**< 1: Apply start value immediately even is there is a `delay` */
+#if LV_USE_EXECUTION_CONTEXT
+    lv_execution_context_t execution_context;
+    uint32_t execution_depth;
+    bool pending_delete;
+#endif
 };
 
 /**********************
