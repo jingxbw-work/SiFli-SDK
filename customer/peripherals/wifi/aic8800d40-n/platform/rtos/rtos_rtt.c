@@ -1606,8 +1606,8 @@ int aicwf_rtos_timer_stop(rtos_timer timer)
     }
     else
     {
-        DBG_OSAL_ERR("%s: invalid timer %s\n", __func__, p->res.name);
-        return -1;
+        /* The resource exists; the one-shot timer is created on first start. */
+        return 0;
     }
 #else
     xTimer = (rt_timer_t)timer;
@@ -1616,6 +1616,9 @@ int aicwf_rtos_timer_stop(rtos_timer timer)
     rt_err_t res = RT_EOK;
     res = rt_timer_stop(xTimer);
 
+    /* RT-Thread returns -RT_ERROR when the one-shot timer is already idle. */
+    if (res == -RT_ERROR)
+        return 0;
     if (res != RT_EOK)
     {
         DBG_OSAL_ERR("%s: stop timer fail\n", __func__);
