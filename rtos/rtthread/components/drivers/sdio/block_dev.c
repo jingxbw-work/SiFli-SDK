@@ -328,8 +328,7 @@ static rt_size_t rt_mmcsd_read(rt_device_t dev,
         {
             req_size = (remain_size > cache_max_blks) ? cache_max_blks : remain_size;
             err = rt_mmcsd_req_blk(blk_dev->card, part->offset + pos + offset, blk_cache_buf, req_size, 0);
-            if (!err)
-                rt_memcpy(rd_ptr, blk_cache_buf, req_size * 512);
+            rt_memcpy(rd_ptr, blk_cache_buf, req_size * 512);
         }
         else
         {
@@ -352,8 +351,7 @@ static rt_size_t rt_mmcsd_read(rt_device_t dev,
                 }
                 req_size = 1;
                 err = rt_mmcsd_req_blk(blk_dev->card, part->offset + pos + offset, blk_cache_buf, req_size, 0);
-                if (!err)
-                    rt_memcpy(rd_ptr, blk_cache_buf, req_size * cache_blk_size);
+                rt_memcpy(rd_ptr, blk_cache_buf, req_size * cache_blk_size);
             }
             else
             {

@@ -1304,7 +1304,6 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort(DMA_HandleTypeDef *hdma)
 
     /* Disable the channel */
     __HAL_DMA_DISABLE(hdma);
-    __DSB();
 
     /* Clear all flags */
     hdma->DmaBaseAddress->IFCR = (DMA_ISR_GIF1 << (hdma->ChannelIndex & 0x1cU));
@@ -1462,11 +1461,15 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_PollForTransfer(DMA_HandleTypeDef *hdma
                 /* Update error code */
                 hdma->ErrorCode = HAL_DMA_ERROR_TIMEOUT;
 
-                /* Stop before returning ownership to the allocator. A timeout
-                 * does not imply that the channel has stopped writing memory.
-                 * If ownership is inconsistent, retain BUSY for the caller's
-                 * error recovery instead of reporting a reusable handle. */
-                HAL_DMA_Abort(hdma);
+#ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+                DMA_FreeChannel(hdma);
+#endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
+
+                /* Change the DMA state */
+                hdma->State = HAL_DMA_STATE_READY;
+
+                /* Process Unlocked */
+                __HAL_UNLOCK(hdma);
 
                 return HAL_ERROR;
             }
