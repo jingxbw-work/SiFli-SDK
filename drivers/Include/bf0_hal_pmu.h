@@ -667,12 +667,6 @@ __STATIC_INLINE HAL_StatusTypeDef HAL_PMU_DisableChgWakeup()
  */
 void HAL_PMU_EnterHibernate(void);
 
-#if defined(SF32LB57X) && defined(SOC_BF0_HCPU)
-/* Finish board-specific shutdown and return the PERI_LDO enable bits to clear.
- * A board that stops XIP flash here must keep the remaining code in SRAM. */
-uint32_t BSP_PMU_PrepareHibernate(void);
-#endif
-
 
 /**
  * @brief  Make system enter shutdown mode
