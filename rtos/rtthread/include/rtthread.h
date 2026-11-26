@@ -418,18 +418,11 @@ rt_err_t rt_memheap_init(struct rt_memheap *memheap,
 rt_err_t rt_memheap_detach(struct rt_memheap *heap);
 void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size);
 #ifndef RT_USING_MEMHEAP2
-/* Policy and optional tracing are selected independently per heap. */
-#define RT_MEMHEAP_FIT_BOUNDED_16 1u
-#define RT_MEMHEAP_FIT_TRACE      2u
-struct rt_memheap_fit_sample
-{
-    rt_uint32_t nodes, extra_nodes, lock_cycles;
-    rt_bool_t changed, allocated;
-};
-unsigned rt_memheap_fit_flags(const struct rt_memheap *heap);
-rt_uint32_t rt_memheap_fit_clock(void);
-void rt_memheap_fit_report(const struct rt_memheap *heap,
-                           const struct rt_memheap_fit_sample *sample);
+/* Select the bounded free-list search for this heap. */
+rt_bool_t rt_memheap_use_bounded_fit(const struct rt_memheap *heap);
+/* Called without the heap lock when no free block can satisfy an aligned
+ * request. Lock errors and ownership rejections do not call this hook. */
+void rt_memheap_alloc_no_fit(struct rt_memheap *heap, rt_size_t aligned);
 #endif
 #ifdef RT_USING_MEMHEAP_OWNER
 #ifdef RT_USING_MEMHEAP2
@@ -511,29 +504,6 @@ rt_err_t rt_memheap_owner_transfer_try(void *ptr, rt_uint32_t new_owner);
 #endif
 rt_err_t rt_memheap_owner_try_transfer(const struct rt_memheap_owner_event *event,
                                      rt_uint32_t new_owner);
-#endif
-#if defined(RT_USING_HOOK) && !defined(RT_USING_MEMHEAP2)
-enum rt_memheap_alloc_failure_phase
-{
-    RT_MEMHEAP_FAIL_TOTAL,
-    RT_MEMHEAP_FAIL_SEARCH,
-    RT_MEMHEAP_FAIL_LOCK
-};
-struct rt_memheap_alloc_failure
-{
-    rt_size_t requested, aligned, gate_available;
-    rt_size_t available, largest, free_blocks, free_sum;
-    rt_tick_t tick;
-    rt_err_t lock_result;
-    enum rt_memheap_alloc_failure_phase phase;
-    rt_bool_t snapshot_valid;
-};
-/* Called after releasing the heap lock. SEARCH snapshots describe the failed
- * search under that lock; TOTAL snapshots are sampled after the size gate.
- * An unavailable snapshot must not be interpreted as zero free space.
- * Overrides must not allocate from this heap or retain the snapshot pointer. */
-void rt_memheap_alloc_failed_hook(struct rt_memheap *heap,
-                                  const struct rt_memheap_alloc_failure *failure);
 #endif
 void *rt_memheap_realloc(struct rt_memheap *heap, void *ptr, rt_size_t newsize);
 void rt_memheap_free(void *ptr);

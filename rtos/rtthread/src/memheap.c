@@ -251,55 +251,16 @@ rt_inline void rt_memheap_setname(struct rt_memheap_item *mem, const char *name)
 }
 #endif
 
-#ifdef RT_USING_HOOK
-RT_WEAK void rt_memheap_alloc_failed_hook(struct rt_memheap *heap,
-                                         const struct rt_memheap_alloc_failure *failure)
+RT_WEAK rt_bool_t rt_memheap_use_bounded_fit(const struct rt_memheap *heap)
 {
     (void)heap;
-    (void)failure;
+    return RT_FALSE;
 }
 
-/* The caller holds heap->lock; only failed allocations take this snapshot. */
-static void memheap_failure_snapshot(struct rt_memheap *heap,
-                                     struct rt_memheap_alloc_failure *failure)
-{
-    struct rt_memheap_item *item;
-    failure->available = heap->available_size;
-    failure->tick = rt_tick_get();
-    for (item = heap->free_list->next_free; item != heap->free_list; item = item->next_free)
-    {
-        rt_size_t bytes = MEMITEM_SIZE(item);
-        failure->free_sum += bytes;
-        ++failure->free_blocks;
-        if (bytes > failure->largest) failure->largest = bytes;
-    }
-    failure->snapshot_valid = RT_TRUE;
-}
-#endif
-
-RT_WEAK unsigned rt_memheap_fit_flags(const struct rt_memheap *heap)
+RT_WEAK void rt_memheap_alloc_no_fit(struct rt_memheap *heap, rt_size_t aligned)
 {
     (void)heap;
-    return 0;
-}
-
-RT_WEAK rt_uint32_t rt_memheap_fit_clock(void)
-{
-    return 0;
-}
-
-RT_WEAK void rt_memheap_fit_report(const struct rt_memheap *heap,
-                                  const struct rt_memheap_fit_sample *sample)
-{
-    (void)heap; (void)sample;
-}
-
-static void memheap_fit_unlock(struct rt_memheap *heap, rt_bool_t trace,
-                               rt_uint32_t started, struct rt_memheap_fit_sample *sample)
-{
-    if (trace) sample->lock_cycles = rt_memheap_fit_clock() - started;
-    rt_sem_release(&heap->lock);
-    if (trace) rt_memheap_fit_report(heap, sample);
+    (void)aligned;
 }
 
 #ifdef RT_USING_MEMHEAP_OWNER
@@ -430,10 +391,6 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
     if (size > (rt_size_t)-1 - RT_MEMHEAP_SIZE - 31)
         return RT_NULL;
 #endif
-#ifdef RT_USING_HOOK
-    struct rt_memheap_alloc_failure failure = {0};
-    failure.requested = size;
-#endif
 
     RT_ASSERT(heap != RT_NULL);
     RT_ASSERT(rt_object_get_type(&heap->parent) == RT_Object_Class_MemHeap);
@@ -459,13 +416,7 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
     RT_DEBUG_LOG(RT_DEBUG_MEMHEAP, ("allocate %d on heap:%8.*s",
                                     size, RT_NAME_MAX, heap->parent.name));
 
-#ifdef RT_USING_HOOK
-    failure.aligned = size;
-    failure.gate_available = heap->available_size;
-    if (size <= failure.gate_available)
-#else
     if (size <= heap->available_size)
-#endif
     {
         /* search on free list */
         free_size = 0;
@@ -475,19 +426,8 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
         if (result != RT_EOK)
         {
             rt_set_errno(result);
-#ifdef RT_USING_HOOK
-            failure.phase = RT_MEMHEAP_FAIL_LOCK;
-            failure.lock_result = result;
-            failure.tick = rt_tick_get();
-            rt_memheap_alloc_failed_hook(heap, &failure);
-#endif
             return RT_NULL;
         }
-
-        unsigned fit = rt_memheap_fit_flags(heap);
-        rt_bool_t trace = (fit & RT_MEMHEAP_FIT_TRACE) != 0;
-        rt_uint32_t started = trace ? rt_memheap_fit_clock() : 0;
-        struct rt_memheap_fit_sample sample = {0};
 
         /* Retain the first usable block as the fallback. */
         header_ptr = heap->free_list->next_free;
@@ -495,7 +435,6 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
         {
             /* get current freed memory block size */
             free_size = MEMITEM_SIZE(header_ptr);
-            if (trace) ++sample.nodes;
             if (free_size < size)
             {
                 /* move to next free memory block */
@@ -503,14 +442,12 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
             }
         }
 
-        if ((fit & RT_MEMHEAP_FIT_BOUNDED_16) && free_size > size)
+        if (free_size > size && rt_memheap_use_bounded_fit(heap))
         {
-            struct rt_memheap_item *first = header_ptr;
-            struct rt_memheap_item *candidate = first->next_free;
+            struct rt_memheap_item *candidate = header_ptr->next_free;
             for (unsigned i = 0; i < 16 && candidate != heap->free_list; ++i)
             {
                 rt_size_t candidate_size = MEMITEM_SIZE(candidate);
-                if (trace) ++sample.extra_nodes;
                 /* A no-split remainder can charge more than splitting first-fit.
                  * Keep the fallback in that case, including at a hard owner limit. */
                 if (candidate_size >= size && candidate_size < free_size &&
@@ -524,7 +461,6 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
                 }
                 candidate = candidate->next_free;
             }
-            sample.changed = header_ptr != first;
         }
 
         /* determine if the memory is available. */
@@ -543,7 +479,7 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
                  ? size + RT_MEMHEAP_SIZE : free_size);
             if (memheap_owner_try(&event) != RT_EOK)
             {
-                memheap_fit_unlock(heap, trace, started, &sample);
+                rt_sem_release(&heap->lock);
                 return RT_NULL;
             }
 #endif
@@ -661,8 +597,7 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
 #ifdef RT_USING_MEMHEAP_OWNER
             memheap_owner_notify(&event);
 #endif
-            sample.allocated = RT_TRUE;
-            memheap_fit_unlock(heap, trace, started, &sample);
+            rt_sem_release(&heap->lock);
 #ifdef RT_USING_MEMHEAP_OWNER
             rt_memheap_owner_post_change();
 #endif
@@ -677,33 +612,9 @@ __ROM_USED void *rt_memheap_alloc(struct rt_memheap *heap, rt_size_t size)
             return (void *)((rt_uint8_t *)header_ptr + RT_MEMHEAP_SIZE);
         }
 
-#ifdef RT_USING_HOOK
-        failure.phase = RT_MEMHEAP_FAIL_SEARCH;
-#endif
-        /* Exclude the diagnostic full-heap failure walk from placement timing. */
-        if (trace) sample.lock_cycles = rt_memheap_fit_clock() - started;
-#ifdef RT_USING_HOOK
-        memheap_failure_snapshot(heap, &failure);
-#endif
         rt_sem_release(&heap->lock);
-        if (trace) rt_memheap_fit_report(heap, &sample);
     }
-#ifdef RT_USING_HOOK
-    else
-    {
-        rt_err_t saved_errno = rt_get_errno();
-        failure.phase = RT_MEMHEAP_FAIL_TOTAL;
-        failure.tick = rt_tick_get();
-        failure.lock_result = rt_sem_take(&heap->lock, RT_WAITING_NO);
-        if (failure.lock_result == RT_EOK)
-        {
-            memheap_failure_snapshot(heap, &failure);
-            rt_sem_release(&heap->lock);
-        }
-        rt_set_errno(saved_errno);
-    }
-    rt_memheap_alloc_failed_hook(heap, &failure);
-#endif
+    rt_memheap_alloc_no_fit(heap, size);
 
     RT_DEBUG_LOG(RT_DEBUG_MEMHEAP, ("allocate memory: failed\n"));
 

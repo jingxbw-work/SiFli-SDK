@@ -17,14 +17,15 @@ extern "C" {
 #include "audio_mem.h"
 
 #ifdef RT_USING_MEMHEAP_OWNER
-/* Optional device-lifetime allocation boundary. Called only by the serialized
- * audio server, outside driver/IRQ locks. begin may reject before hardware
- * mutation; a successful begin is paired with end. release follows the last
- * hardware close, after DMA has stopped and device buffers have been freed.
- * The key is stable device identity; cookies and their policy are opaque. */
-void *audio_device_memory_begin(void *key);
-void audio_device_memory_end(void *cookie);
-void audio_device_memory_release(void *key);
+/* Optional allocation boundary on the serialized audio server thread.
+ * reserve can reject before touching hardware. Each element is a separate
+ * SRAM allocation. A zero count leaves estimation to the implementation.
+ * enter scopes the allocations. A reservation without enter spans a route
+ * change. Pair each success with end using the same enter value.
+ * settle runs after hardware close has freed its buffers. */
+void *audio_device_memory_reserve(void *key, const size_t *allocations, size_t count, bool enter);
+void audio_device_memory_end(void *cookie, bool enter, bool active);
+void audio_device_memory_settle(void *key, bool active);
 /* Optional controller lifetime. begin installs an allocation context until
  * end; release follows decoder/audio shutdown, and may run on another thread. */
 void *audio_stream_memory_begin(void);
