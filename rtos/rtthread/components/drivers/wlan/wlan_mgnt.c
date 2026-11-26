@@ -49,7 +49,7 @@
 #define COMPLETE_UNLOCK()     (rt_mutex_release(&complete_mutex))
 
 #define TIME_STOP()    (rt_timer_stop(&reconnect_time))
-#define TIME_START()   (rt_timer_start(&reconnect_time))
+#define TIME_START()   (rt_wlan_start_reconnect_timer())
 
 #define DISCONNECT_RESPONSE_TICK    (2000)
 
@@ -115,6 +115,18 @@ static struct rt_wlan_complete_des *complete_tab[5];
 static struct rt_mutex complete_mutex;
 
 static struct rt_timer reconnect_time;
+
+static void rt_wlan_start_reconnect_timer(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    /* Disconnect events must not rearm a timer disabled by the owner. */
+    if ((_sta_mgnt.flags & RT_WLAN_STATE_AUTOEN) &&
+            !(_sta_mgnt.state & RT_WLAN_STATE_CONNECT))
+    {
+        rt_timer_start(&reconnect_time);
+    }
+    rt_hw_interrupt_enable(level);
+}
 
 rt_inline int _sta_is_null(void)
 {
@@ -1564,10 +1576,12 @@ void rt_wlan_config_autoreconnect(rt_bool_t enable)
     if (enable)
     {
         _sta_mgnt.flags |= RT_WLAN_STATE_AUTOEN;
+        TIME_START();
     }
     else
     {
         _sta_mgnt.flags &= ~RT_WLAN_STATE_AUTOEN;
+        TIME_STOP();
     }
     MGNT_UNLOCK();
 }
@@ -1883,7 +1897,7 @@ int rt_wlan_init(void)
         rt_mutex_init(&sta_info_mutex, "sta", RT_IPC_FLAG_FIFO);
         rt_mutex_init(&complete_mutex, "complete", RT_IPC_FLAG_FIFO);
         rt_timer_init(&reconnect_time, "wifi_tim", rt_wlan_cyclic_check, RT_NULL, DISCONNECT_RESPONSE_TICK, RT_TIMER_FLAG_PERIODIC | RT_TIMER_FLAG_SOFT_TIMER);
-        rt_timer_start(&reconnect_time);
+        /* Autoreconnect is disabled until explicitly enabled. */
         _init_flag = 1;
     }
     return 0;
