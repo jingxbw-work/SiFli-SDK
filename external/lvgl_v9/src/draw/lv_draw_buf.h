@@ -135,11 +135,6 @@ void lv_draw_buf_handlers_init(lv_draw_buf_handlers_t * handlers,
  */
 lv_draw_buf_handlers_t * lv_draw_buf_get_handlers(void);
 lv_draw_buf_handlers_t * lv_draw_buf_get_font_handlers(void);
-/** Handlers for transient glyph rasterization buffers; defaults to font handlers. */
-const lv_draw_buf_handlers_t * lv_draw_buf_get_font_work_handlers(void);
-/** Set before drawing starts. The handlers must outlive their draw buffers.
- * Passing NULL restores the font handlers. Persistent glyph caches are unaffected. */
-void lv_draw_buf_set_font_work_handlers(const lv_draw_buf_handlers_t * handlers);
 lv_draw_buf_handlers_t * lv_draw_buf_get_image_handlers(void);
 
 

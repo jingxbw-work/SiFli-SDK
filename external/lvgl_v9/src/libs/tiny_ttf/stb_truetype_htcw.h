@@ -1877,6 +1877,7 @@ static int stbtt__GetGlyfOffset(const stbtt_fontinfo * info, int glyph_index)
         g2 = info->glyf + ttULONG(info->data, info->loca + glyph_index * 4 + 4);
     }
 
+    if(g1 > g2) STBTT_STREAM_FAIL(info->data);
     return STBTT_STREAM_ERROR(info->data) || g1 >= g2 ? -1 : g1;
 }
 
@@ -2015,7 +2016,7 @@ static int stbtt__GetGlyphShapeTT(const stbtt_fontinfo * info, int glyph_index, 
                 flags = ttBYTE(data, points++);
                 if(flags & 8)
                     flagcount = ttBYTE(data, points++);
-                if((flags & 0x80) || flagcount >= n - i) goto invalid;
+                if(flagcount >= n - i) goto invalid;
             }
             else
                 --flagcount;
@@ -2147,7 +2148,7 @@ static int stbtt__GetGlyphShapeTT(const stbtt_fontinfo * info, int glyph_index, 
             gidx = ttSHORT(data, comp);
             comp += 2;
             if(STBTT_STREAM_ERROR(data)) goto failed;
-            if(gidx >= info->numGlyphs || !(flags & 2) || (flags & ~0x1fef)) goto invalid;
+            if(gidx >= info->numGlyphs || !(flags & 2)) goto invalid;
 
             if(flags & 2) {  // XY values
                 if(flags & 1) {  // shorts
@@ -2241,6 +2242,9 @@ static int stbtt__GetGlyphShapeTT(const stbtt_fontinfo * info, int glyph_index, 
     }
 
     if(STBTT_STREAM_ERROR(data)) goto failed;
+#if STBTT_MAX_GLYPH_VERTICES
+    if(num_vertices > STBTT_MAX_GLYPH_VERTICES) goto invalid;
+#endif
     *pvertices = vertices;
     return num_vertices;
 invalid:
@@ -2677,6 +2681,8 @@ STBTT_DEF void stbtt_GetGlyphHMetrics(const stbtt_fontinfo * info, int glyph_ind
                                       int * leftSideBearing)
 {
     stbtt_uint16 numOfLongHorMetrics = ttUSHORT(info->data, info->hhea + 34);
+    if(!numOfLongHorMetrics || glyph_index < 0 || glyph_index >= info->numGlyphs)
+        STBTT_STREAM_FAIL(info->data);
     if(STBTT_STREAM_ERROR(info->data) || !numOfLongHorMetrics || glyph_index < 0 || glyph_index >= info->numGlyphs) {
         if(advanceWidth) *advanceWidth = 0;
         if(leftSideBearing) *leftSideBearing = 0;
@@ -4189,7 +4195,10 @@ STBTT_DEF unsigned char * stbtt_GetGlyphBitmapSubpixel(const stbtt_fontinfo * in
     stbtt__bitmap gbm;
     stbtt_vertex * vertices;
     int num_verts = stbtt_GetGlyphShape(info, glyph, &vertices);
-    if(STBTT_STREAM_ERROR(info->data)) { STBTT_free(vertices, info->userdata); return NULL; }
+    if(STBTT_STREAM_ERROR(info->data) || STBTT_USERDATA_ERROR(info->userdata)) {
+        STBTT_free(vertices, info->userdata);
+        return NULL;
+    }
 
     if(scale_x == 0) scale_x = scale_y;
     if(scale_y == 0) {
@@ -4201,7 +4210,10 @@ STBTT_DEF unsigned char * stbtt_GetGlyphBitmapSubpixel(const stbtt_fontinfo * in
     }
 
     stbtt_GetGlyphBitmapBoxSubpixel(info, glyph, scale_x, scale_y, shift_x, shift_y, &ix0, &iy0, &ix1, &iy1);
-    if(STBTT_STREAM_ERROR(info->data)) { STBTT_free(vertices, info->userdata); return NULL; }
+    if(STBTT_STREAM_ERROR(info->data) || STBTT_USERDATA_ERROR(info->userdata)) {
+        STBTT_free(vertices, info->userdata);
+        return NULL;
+    }
 
     // now we get the size
     gbm.w = (ix1 - ix0);
@@ -4219,6 +4231,10 @@ STBTT_DEF unsigned char * stbtt_GetGlyphBitmapSubpixel(const stbtt_fontinfo * in
             gbm.stride = gbm.w;
 
             stbtt_Rasterize(&gbm, 0.35f, vertices, num_verts, scale_x, scale_y, shift_x, shift_y, ix0, iy0, 1, info->userdata);
+            if(STBTT_STREAM_ERROR(info->data) || STBTT_USERDATA_ERROR(info->userdata)) {
+                STBTT_free(gbm.pixels, info->userdata);
+                gbm.pixels = NULL;
+            }
         }
     }
     STBTT_free(vertices, info->userdata);

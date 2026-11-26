@@ -56,7 +56,6 @@ void lv_draw_buf_init_handlers(void)
 {
     lv_draw_buf_init_with_default_handlers(&default_handlers);
     lv_draw_buf_init_with_default_handlers(&font_draw_buf_handlers);
-    LV_GLOBAL_DEFAULT()->font_work_draw_buf_handlers = NULL;
     lv_draw_buf_init_with_default_handlers(&image_cache_draw_buf_handlers);
 }
 
@@ -97,17 +96,6 @@ lv_draw_buf_handlers_t * lv_draw_buf_get_font_handlers(void)
 lv_draw_buf_handlers_t * lv_draw_buf_get_image_handlers(void)
 {
     return &image_cache_draw_buf_handlers;
-}
-
-const lv_draw_buf_handlers_t * lv_draw_buf_get_font_work_handlers(void)
-{
-    const lv_draw_buf_handlers_t * handlers = LV_GLOBAL_DEFAULT()->font_work_draw_buf_handlers;
-    return handlers ? handlers : &font_draw_buf_handlers;
-}
-
-void lv_draw_buf_set_font_work_handlers(const lv_draw_buf_handlers_t * handlers)
-{
-    LV_GLOBAL_DEFAULT()->font_work_draw_buf_handlers = handlers;
 }
 
 uint32_t lv_draw_buf_width_to_stride(uint32_t w, lv_color_format_t color_format)

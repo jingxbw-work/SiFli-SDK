@@ -186,31 +186,20 @@ void lv_tiny_ttf_set_size(lv_font_t * font, int32_t font_size)
     int ascent, descent, line_gap = 0;
     stbtt_GetFontVMetrics(&dsc->info, &ascent, &descent, &line_gap);
     if(ttf_operation_failed(dsc)) return;
+    if(!lv_tiny_ttf_cache_create(dsc)) {
+        ttf_cb_stream_fail(&dsc->stream, TTF_ERROR_MEMORY);
+        return;
+    }
+
+    /* Reuse cache containers so resizing does not require new allocations. */
+    lv_cache_drop_all(dsc->glyph_cache, NULL);
+    lv_cache_drop_all(dsc->draw_data_cache, NULL);
+    lv_cache_drop_all(dsc->kerning_cache, NULL);
     dsc->scale = scale;
     dsc->ascent = ascent;
     dsc->descent = descent;
     font->line_height = (int32_t)(dsc->scale * (dsc->ascent - dsc->descent + line_gap));
     font->base_line = (int32_t)(dsc->scale * (line_gap - dsc->descent));
-
-    /* size change means cache needs to be invalidated. */
-
-    if(dsc->glyph_cache) {
-        lv_cache_destroy(dsc->glyph_cache, NULL);
-        dsc->glyph_cache = NULL;
-    }
-
-    if(dsc->draw_data_cache) {
-        lv_cache_destroy(dsc->draw_data_cache, NULL);
-        dsc->draw_data_cache = NULL;
-    }
-    if(dsc->kerning_cache) {
-        lv_cache_destroy(dsc->kerning_cache, NULL);
-        dsc->kerning_cache = NULL;
-    }
-
-    if(!lv_tiny_ttf_cache_create(dsc)) {
-        ttf_cb_stream_fail(&dsc->stream, TTF_ERROR_MEMORY);
-    }
 }
 
 void lv_tiny_ttf_destroy(lv_font_t * font)
@@ -681,9 +670,13 @@ static bool tiny_ttf_draw_data_cache_create_cb(tiny_ttf_cache_data_t * node, voi
     int w = x2 - x1 + 1;
     int h = y2 - y1 + 1;
 
-    const lv_draw_buf_handlers_t * handlers = dsc->cache_size ? font_draw_buf_handlers :
-                                             lv_draw_buf_get_font_work_handlers();
-    lv_draw_buf_t * draw_buf = lv_draw_buf_create_ex(handlers, w, h, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);
+    uint32_t stride = lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_A8);
+    if(stride < (uint32_t)w || stride > UINT16_MAX) {
+        ttf_cb_stream_fail(&dsc->stream, TTF_ERROR_INVALID_DATA);
+        return false;
+    }
+
+    lv_draw_buf_t * draw_buf = lv_draw_buf_create_ex(font_draw_buf_handlers, w, h, LV_COLOR_FORMAT_A8, stride);
     if(NULL == draw_buf) {
         ttf_cb_stream_fail(&dsc->stream, TTF_ERROR_MEMORY);
         LV_LOG_ERROR("tiny_ttf: out of memory");
@@ -692,7 +685,6 @@ static bool tiny_ttf_draw_data_cache_create_cb(tiny_ttf_cache_data_t * node, voi
 
     lv_draw_buf_clear(draw_buf, NULL);
 
-    uint32_t stride = draw_buf->header.stride;
     stbtt_MakeGlyphBitmap(info, draw_buf->data, w, h, stride, dsc->scale, dsc->scale, g1);
     if(ttf_operation_failed(dsc)) {
         lv_draw_buf_destroy(draw_buf);
