@@ -194,6 +194,9 @@ static rt_int32_t mmcsd_switch(struct rt_mmcsd_card *card)
     struct rt_mmcsd_data data;
     rt_uint8_t *buf;
 
+    if (!(host->flags & MMCSD_SUP_HIGHSPEED))
+        return 0;
+
     buf = (rt_uint8_t *)rt_malloc(64);
     if (!buf)
     {

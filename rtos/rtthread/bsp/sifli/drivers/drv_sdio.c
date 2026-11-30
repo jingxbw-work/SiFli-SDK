@@ -72,6 +72,8 @@ struct rthw_sdio
     } dma;
     /* irq state, 0: enabled, 1: disabled */
     rt_uint32_t irq_state;
+    /* logical SDIO card (DAT1) IRQ enable state tracked by rthw_sdio_irq_update */
+    rt_uint8_t sdio_irq_en;
     struct rt_mmcsd_host *host;
     struct rt_event event;
     struct rt_mutex mutex;
@@ -206,40 +208,30 @@ static void dump_sdio_reg(struct rthw_sdio *sdio)
     }
 }
 
-static void recov_sdio_reg(struct rthw_sdio *sdio)
-{
-    int i;
-    uint32_t *reg_base;
-    uint32_t *reg_buf;
-
-    reg_base = (uint32_t *)sdio->des.instance;
-    reg_buf = &sdio->reg_buf[0];
-
-    for (i = 0; i < _SDIO_DUMP_REG_NUM; i++)
-    {
-        *reg_base = reg_buf[i];
-        // read only reg: 0x10, 0x14, 0x18, 0x1c for response
-        // 0x24 for sr, 0x30 for clear sr, w1c;
-        // 0x40 , 0x44, 0x48 for capbility
-        // 0x54 for adma error status
-#if _DUMP_REG_DEBUG
-        rt_kprintf("%08x ", *reg_base);
-        if ((i + 1) % 8 == 0)
-        {
-            rt_kprintf("\n");
-        }
-        rt_kprintf("\n");
-#endif
-        reg_base++;
-    }
-}
-
 void rt_hw_sdio_timeout_handle(struct rthw_sdio *sdio)
 {
+    SD_TypeDef *instance = sdio->des.instance;
+    uint32_t clkcr = instance->CLKCR;
+    uint32_t pcr   = instance->PCR;
+    uint32_t cdr   = instance->CDR;
+    uint32_t ceata = instance->CEATA;
+    uint32_t tor   = instance->TOR;
+    uint32_t ier   = instance->IER;
+
     dump_sdio_reg(sdio);
     HAL_RCC_ResetModule(sdio->cfg->rcc_mod);
     rt_thread_mdelay(1);
-    recov_sdio_reg(sdio);
+
+    /* Restore configuration registers in safe order without replaying CCR/DCR
+     * start bits before clock and power are re-established. */
+    instance->CLKCR = clkcr;
+    instance->PCR   = pcr;
+    instance->CDR   = cdr;
+    instance->CEATA = ceata;
+    instance->TOR   = tor;
+    instance->DCR   = 0;
+    instance->SR    = 0x3FFFF;
+    instance->IER   = ier;
 }
 
 void rthw_set_irq_enable_status(struct rt_mmcsd_host *host, rt_uint32_t res)
@@ -296,7 +288,7 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
     else
     {
         if (rt_event_recv(&sdio->event, 0xffffffff, RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
-                          rt_tick_from_millisecond(500), &status) != RT_EOK)
+                          rt_tick_from_millisecond(600), &status) != RT_EOK)
         {
             LOG_E("wait %d completed timeout 0x%08x,arg 0x%08x\n", cmd->cmd_code, HAL_SDMMC_GET_STA(instance), cmd->arg);
             cmd->err = -RT_ETIMEOUT;
@@ -309,6 +301,14 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
     {
         LOG_E("sdio->pkg NULL");
         return 0;
+    }
+
+    if (status & HW_SDIO_IT_CTIMEOUT)
+    {
+        cmd->err = -RT_ETIMEOUT;
+        LOG_D("cmd %d timeout sr=0x%08x arg=0x%08x", cmd->cmd_code, status, cmd->arg);
+        rt_hw_sdio_timeout_handle(sdio);
+        return 1;
     }
 
     rci = HAL_SDMMC_GET_RCI(instance);
@@ -578,6 +578,7 @@ static void rthw_sdio_send_command(struct rthw_sdio *sdio, struct sdio_pkg *pkg)
     if (sdio->ahb_en)
         HAL_SDMMC_SWITCH_NORMAL(instance);
 
+RETRY_CMD:
     /* config data reg */
     if (data != RT_NULL)
     {
@@ -651,18 +652,42 @@ static void rthw_sdio_send_command(struct rthw_sdio *sdio, struct sdio_pkg *pkg)
     /* send cmd */
     //instance->arg = cmd->arg;
     //instance->cmd = reg_cmd;
-SET_CMD:
     HAL_SDMMC_SET_CMD(instance, cmd->cmd_code, reg_cmd, cmd->arg);
 
     /* wait completed */
     if (rthw_sdio_wait_completed(sdio))
     {
+#ifdef SDIO_USING_DMA
+        if (data != RT_NULL)
+        {
+            DMA_HandleTypeDef *dma = (data->flags & DATA_DIR_WRITE) ?
+                                     &sdio->dma.handle_tx : &sdio->dma.handle_rx;
+            if (dma->State == HAL_DMA_STATE_BUSY)
+                HAL_DMA_Abort(dma);
+        }
+#endif
+        rt_event_control(&sdio->event, RT_IPC_CMD_RESET, RT_NULL);
         if (retry_left-- > 0)
-            goto SET_CMD;
+        {
+            cmd->err = RT_EOK;
+            if (data != RT_NULL)
+                data->err = RT_EOK;
+            goto RETRY_CMD;
+        }
         LOG_E("SDIO CMD %d retry limit(10) reached, arg=0x%08x", cmd->cmd_code, cmd->arg);
         if (cmd->err == RT_EOK)
             cmd->err = -RT_ERROR; /* mark as error if not already */
     }
+
+#ifdef SDIO_USING_DMA
+    if ((data != RT_NULL) && (cmd->err != RT_EOK))
+    {
+        DMA_HandleTypeDef *dma = (data->flags & DATA_DIR_WRITE) ?
+                                 &sdio->dma.handle_tx : &sdio->dma.handle_rx;
+        if (dma->State == HAL_DMA_STATE_BUSY)
+            HAL_DMA_Abort(dma);
+    }
+#endif
 
     /* Waiting for data to be sent to completion */
     if ((data != RT_NULL) && (cmd->err == RT_EOK))
@@ -783,7 +808,7 @@ static void rthw_sdio_request(struct rt_mmcsd_host *host, struct rt_mmcsd_req *r
             RT_ASSERT(size <= SDIO_BUFF_SIZE);
 
             pkg.buff = data->buf;
-            if (((rt_uint32_t)data->buf & (SDIO_ALIGN_LEN - 1)) && IS_DCACHED_RAM(data->buf))
+            if ((((rt_uint32_t)data->buf | size) & (SDIO_ALIGN_LEN - 1)) && IS_DCACHED_RAM(data->buf))
                 // replace buffer any way for SRAM buffer and aligned issue
             {
                 SCB_InvalidateDCache_by_Addr(sdio->cache_buf, size);
@@ -797,7 +822,7 @@ static void rthw_sdio_request(struct rt_mmcsd_host *host, struct rt_mmcsd_req *r
 
         rthw_sdio_send_command(sdio, &pkg);
 
-        if ((data != RT_NULL) && (data->flags & DATA_DIR_READ) && ((rt_uint32_t)data->buf & (SDIO_ALIGN_LEN - 1)) && IS_DCACHED_RAM(data->buf))
+        if ((data != RT_NULL) && (data->flags & DATA_DIR_READ) && (((rt_uint32_t)data->buf | (data->blksize * data->blks)) & (SDIO_ALIGN_LEN - 1)) && IS_DCACHED_RAM(data->buf))
             //if ((data != RT_NULL) && (data->flags & DATA_DIR_READ)) // always do copy when buffer replaced.
         {
             memcpy(data->buf, sdio->cache_buf, data->blksize * data->blks);
@@ -844,7 +869,8 @@ static int rthw_sdio_set_clk(struct rthw_sdio *sdio, uint32_t clk)
 
     if (clk != 0)
     {
-        div = clk_src / clk;
+        /* Round divider up so actual SDCLK never exceeds requested card clock. */
+        div = (clk_src + clk - 1U) / clk;
     }
     else
     {
@@ -931,6 +957,8 @@ void rthw_sdio_irq_update(struct rt_mmcsd_host *host, rt_int32_t enable)
 {
     struct rthw_sdio *sdio = host->private_data;
     SD_TypeDef *instance = sdio->des.instance;
+
+    sdio->sdio_irq_en = enable ? 1U : 0U;
 
     if (enable)
     {
@@ -1033,7 +1061,10 @@ int rthw_sdio_irq_process(struct rt_mmcsd_host *host)
         {
             //instance->icr = HW_SDIO_IT_DATAEND;
             HAL_SDMMC_CLR_INT(instance, HW_SDIO_IT_DATAEND);
-            rthw_sdio_irq_update(host, 1);
+            if (sdio->sdio_irq_en)
+            {
+                rthw_sdio_irq_update(host, 1);
+            }
             complete = 1;
         }
         if (intstatus & HW_SDIO_IT_STBITERR)
@@ -1053,7 +1084,7 @@ int rthw_sdio_irq_process(struct rt_mmcsd_host *host)
         //sdio_irq_wakeup(host);
     }
 #if 1
-    if (intstatus & SD_SR_SDIO)//0x10000
+    if ((intstatus & SD_SR_SDIO) && (HAL_SDMMC_GET_IRQ_MASK(instance) & SD_IER_SDIO_MASK)) //0x10000
     {
         HAL_SDMMC_CLR_INT(instance, SD_SR_SDIO);
         sdio_irq_wakeup(host);
@@ -1115,7 +1146,6 @@ struct rt_mmcsd_host *sdio_host_create(struct rthw_sdio *sdio)
     host->freq_max = SDIO_MAX_FREQ; //SDIO_MAX_FREQ; // ??
     host->valid_ocr = 0X00FFFF80;/* The voltage range supported is 1.65v-3.6v */
 
-    // set 1 bit only, config it when 4 bits ready
     host->flags = MMCSD_MUTBLKWRITE | MMCSD_SUP_SDIO_IRQ;
 
     /* Per-controller card type configuration */
@@ -1159,7 +1189,19 @@ struct rt_mmcsd_host *sdio_host_create(struct rthw_sdio *sdio)
     sdio->cmd_to = HAL_SDMMC_DEFAULT_TIMEOUT;
     sdio->part_offset = 0;
 
-    rthw_sdio_irq_update(host, 1);
+    if (((host->flags & MMCSD_HOST_TYPE_MASK) >> MMCSD_HOST_TYPE_POS) == 2U)
+    {
+        /* Enable 48 MHz high-speed only on SDIO (Wi-Fi); keep TF cards at
+         * stable default speed (<= 25 MHz). */
+        host->flags |= MMCSD_SUP_HIGHSPEED;
+        host->freq_max = SDIO_MAX_FREQ;
+        rthw_sdio_irq_update(host, 1);
+    }
+    else
+    {
+        host->freq_max = (SDIO_MAX_FREQ < 25000000U) ? SDIO_MAX_FREQ : 25000000U;
+        rthw_sdio_irq_update(host, 0);
+    }
 #if defined(SD_INSERT_DETECT_PIN) && (SD_INSERT_DETECT_PIN != -1)
     rt_pin_mode(SD_INSERT_DETECT_PIN, PIN_MODE_INPUT);
     int card_state = rt_pin_read(SD_INSERT_DETECT_PIN);
@@ -1431,17 +1473,37 @@ int rt_sdio_enable_ahb(uint32_t enable_sd_ahb)
 static int rt_sdio_freq_chg(const struct rt_device *device, uint8_t mode)
 {
     struct rthw_sdio *sdio = device->user_data;
+    SD_TypeDef *instance;
     rt_uint32_t hclk;
+    rt_uint32_t max_clk;
     rt_uint32_t sdio_clk;
+    rt_bool_t clk_stopped;
 
+    (void)mode;
+    if (!sdio || !sdio->des.instance || !sdio->host)
+        return 0;
+
+    /* Do not touch or re-enable clock when the slot is powered off or unconfigured. */
+    if (sdio->host->io_cfg.power_mode == MMCSD_POWER_OFF || sdio->host->io_cfg.clock == 0)
+        return 0;
+
+    instance = sdio->des.instance;
+    clk_stopped = (instance->CLKCR & SD_CLKCR_STOP_CLK) != 0;
     hclk = HAL_RCC_GetHCLKFreq(CORE_ID_HCPU);
+    max_clk = hclk >= 240000000 ? SDIO_MAX_FREQ : 24000000;
+    if (max_clk > sdio->host->freq_max)
+        max_clk = sdio->host->freq_max;
+    sdio_clk = sdio->host->io_cfg.clock;
+    if (sdio_clk > max_clk)
+        sdio_clk = max_clk;
 
-    HAL_SDMMC_CLK_SET((SD_TypeDef *)sdio->des.instance, 1, 0);
+    HAL_SDMMC_CLK_SET(instance, 1, 0);
     HAL_Delay(1);
-    sdio_clk = hclk >= 240000000 ? SDIO_MAX_FREQ : 24000000;
     rthw_sdio_set_clk(sdio, sdio_clk);
+    if (clk_stopped)
+        SET_BIT(instance->CLKCR, SD_CLKCR_STOP_CLK);
 
-    LOG_I("change to freq:%dkHz", sdio_clk / 1000);
+    LOG_I("%s change to freq:%dkHz", sdio->cfg ? sdio->cfg->name : "sd", sdio_clk / 1000);
 
     return 0;
 }

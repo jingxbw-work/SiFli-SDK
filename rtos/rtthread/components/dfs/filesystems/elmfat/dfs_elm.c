@@ -18,6 +18,7 @@
  */
 
 #include <rtthread.h>
+#include <rthw.h>
 #include "ffconf.h"
 #include "ff.h"
 #include <string.h>
@@ -39,6 +40,23 @@ static rt_device_t disk[FF_VOLUMES] = {0};
 #ifdef RT_USING_STATIC_FAT_VOLUME
     static FATFS fat_volume[FF_VOLUMES];
 #endif /* RT_USING_STATIC_FAT_VOLUME */
+
+/* Single-entry, single-use readdir->stat cache to avoid O(N^2) FatFS root/dir
+ * rescans during readdir()+stat() loops. Invalidated on any mutating op. */
+static struct
+{
+    FATFS *fs;
+    char path[DFS_PATH_MAX];
+    FILINFO fno;
+    rt_bool_t valid;
+} elm_stat_cache;
+
+static void elm_stat_cache_invalidate(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    elm_stat_cache.valid = RT_FALSE;
+    rt_hw_interrupt_enable(level);
+}
 
 static int elm_result_to_dfs(FRESULT result)
 {
@@ -190,6 +208,7 @@ int dfs_elm_unmount(struct dfs_filesystem *fs)
     int  index;
     char logic_nbr[3] = {'0', ':', 0};
 
+    elm_stat_cache_invalidate();
     fat = (FATFS *)fs->data;
 
     RT_ASSERT(fat != RT_NULL);
@@ -225,6 +244,7 @@ int dfs_elm_mkfs(rt_device_t dev_id)
     char logic_nbr[3] = {'0', ':', 0};
     MKFS_PARM opt;
 
+    elm_stat_cache_invalidate();
     work = rt_malloc(FF_MAX_SS);
     if (RT_NULL == work)
     {
@@ -399,6 +419,9 @@ int dfs_elm_open(struct dfs_fd *file)
     drivers_fn = file->path;
 #endif
 
+    if (file->flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND))
+        elm_stat_cache_invalidate();
+
     if (file->flags & O_DIRECTORY)
     {
         DIR *dir;
@@ -515,6 +538,7 @@ int dfs_elm_close(struct dfs_fd *file)
         fd = (FIL *)(file->data);
         RT_ASSERT(fd != RT_NULL);
 
+        elm_stat_cache_invalidate();
         result = f_close(fd);
         if (result == FR_OK)
         {
@@ -624,6 +648,7 @@ int dfs_elm_write(struct dfs_fd *file, const void *buf, size_t len)
     fd = (FIL *)(file->data);
     RT_ASSERT(fd != RT_NULL);
 
+    elm_stat_cache_invalidate();
     result = f_write(fd, buf, len, &byte_write);
     /* update position and file size */
     file->pos  = fd->fptr;
@@ -766,6 +791,33 @@ int dfs_elm_getdents(struct dfs_fd *file, struct dirent *dirp, uint32_t count)
         d->d_reclen = (rt_uint16_t)sizeof(struct dirent);
         rt_strncpy(d->d_name, fn, DFS_PATH_MAX);
 
+        if (count == sizeof(struct dirent) && file->path)
+        {
+            size_t plen = rt_strlen(file->path);
+            size_t flen = rt_strlen(fn);
+            rt_bool_t root = (plen == 1 && file->path[0] == '/');
+            if (plen + (root ? 0 : 1) + flen < sizeof(elm_stat_cache.path))
+            {
+                rt_base_t level = rt_hw_interrupt_disable();
+                elm_stat_cache.valid = RT_FALSE;
+                elm_stat_cache.fs = dir->obj.fs;
+                if (root)
+                {
+                    elm_stat_cache.path[0] = '/';
+                    rt_memcpy(elm_stat_cache.path + 1, fn, flen + 1);
+                }
+                else
+                {
+                    rt_memcpy(elm_stat_cache.path, file->path, plen);
+                    elm_stat_cache.path[plen] = '/';
+                    rt_memcpy(elm_stat_cache.path + plen + 1, fn, flen + 1);
+                }
+                elm_stat_cache.fno = fno;
+                elm_stat_cache.valid = RT_TRUE;
+                rt_hw_interrupt_enable(level);
+            }
+        }
+
         index ++;
         if (index * sizeof(struct dirent) >= count)
             break;
@@ -802,6 +854,7 @@ int dfs_elm_unlink(struct dfs_filesystem *fs, const char *path)
     drivers_fn = path;
 #endif
 
+    elm_stat_cache_invalidate();
     result = f_unlink(drivers_fn);
 #if FF_VOLUMES > 1
     rt_free(drivers_fn);
@@ -837,6 +890,7 @@ int dfs_elm_rename(struct dfs_filesystem *fs, const char *oldpath, const char *n
     drivers_newfn = newpath;
 #endif
 
+    elm_stat_cache_invalidate();
     result = f_rename(drivers_oldfn, drivers_newfn);
 #if FF_VOLUMES > 1
     rt_free(drivers_oldfn);
@@ -848,6 +902,24 @@ int dfs_elm_stat(struct dfs_filesystem *fs, const char *path, struct stat *st)
 {
     FILINFO file_info;
     FRESULT result;
+
+    {
+        rt_bool_t cached = RT_FALSE;
+        rt_base_t level = rt_hw_interrupt_disable();
+        if (elm_stat_cache.valid && elm_stat_cache.fs == (FATFS *)fs->data &&
+            rt_strcmp(elm_stat_cache.path, path) == 0)
+        {
+            file_info = elm_stat_cache.fno;
+            elm_stat_cache.valid = RT_FALSE;
+            cached = RT_TRUE;
+        }
+        rt_hw_interrupt_enable(level);
+        if (cached)
+        {
+            result = FR_OK;
+            goto stat_convert;
+        }
+    }
 
 #if FF_VOLUMES > 1
     int vol;
@@ -872,6 +944,7 @@ int dfs_elm_stat(struct dfs_filesystem *fs, const char *path, struct stat *st)
 #if FF_VOLUMES > 1
     rt_free(drivers_fn);
 #endif
+stat_convert:
     if (result == FR_OK)
     {
         /* convert to dfs stat structure */
