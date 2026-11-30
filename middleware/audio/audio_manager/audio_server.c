@@ -3575,9 +3575,16 @@ static int audio_write_resample(audio_client_t c, uint8_t *data, uint32_t data_l
     return src_len;
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O2")))
+#endif
 static void client_mix_volume(audio_client_t client, audio_device_ctrl_t *device,
                               int16_t *pcm, uint32_t samples)
 {
+    static uint8_t s_cached_valid = 0;
+    static uint8_t s_cached_vol, s_cached_master, s_cached_voice;
+    static int32_t s_cached_gain = 32768;
+
     uint8_t volume = audio_server_get_private_volume(client->audio_type);
     uint8_t master = get_server()->volume;
     int32_t gain = 32768;
@@ -3587,19 +3594,40 @@ static void client_mix_volume(audio_client_t client, audio_device_ctrl_t *device
         gain >>= AUDIO_MAX_VOLUME - volume;
     else if (volume < master)
     {
-        bool voice = client->audio_type == AUDIO_TYPE_BT_VOICE ||
-                     client->audio_type == AUDIO_TYPE_MODEM_VOICE;
-        int target = voice ? eq_get_tel_volumex2(volume) : eq_get_music_volumex2(volume);
-        int base = voice ? eq_get_tel_volumex2(master) : eq_get_music_volumex2(master);
-        gain = (int32_t)(32768.0f * powf(10.0f, (target - base) / 40.0f));
-        if (gain > 32768) gain = 32768;
+        uint8_t voice = (client->audio_type == AUDIO_TYPE_BT_VOICE ||
+                         client->audio_type == AUDIO_TYPE_MODEM_VOICE) ? 1u : 0u;
+        if (s_cached_valid && s_cached_vol == volume && s_cached_master == master &&
+            s_cached_voice == voice)
+        {
+            gain = s_cached_gain;
+        }
+        else
+        {
+            int target = voice ? eq_get_tel_volumex2(volume) : eq_get_music_volumex2(volume);
+            int base = voice ? eq_get_tel_volumex2(master) : eq_get_music_volumex2(master);
+            gain = (int32_t)(32768.0f * powf(10.0f, (target - base) / 40.0f));
+            if (gain > 32768) gain = 32768;
+            if (gain < 0) gain = 0;
+            s_cached_vol = volume;
+            s_cached_master = master;
+            s_cached_voice = voice;
+            s_cached_gain = gain;
+            s_cached_valid = 1u;
+        }
     }
-    for (uint32_t i = 0; i < samples; ++i)
-        pcm[i] = (int16_t)((int32_t)pcm[i] * gain / 32768);
+    if (gain == 0)
+    {
+        memset(pcm, 0, samples * sizeof(int16_t));
+    }
+    else if (gain < 32768)
+    {
+        for (uint32_t i = 0; i < samples; ++i)
+            pcm[i] = (int16_t)(((int32_t)pcm[i] * gain) >> 15);
+    }
 #if MIX_STEREO_TO_MONO
     if (device->device_type == AUDIO_DEVICE_SPEAKER && device->tx_mix_dst_channel == 2)
         for (uint32_t i = 0; i + 1 < samples; i += 2)
-            pcm[i] = pcm[i + 1] = (int16_t)(((int32_t)pcm[i] + pcm[i + 1]) / 2);
+            pcm[i] = pcm[i + 1] = (int16_t)(((int32_t)pcm[i] + pcm[i + 1]) >> 1);
 #endif
 }
 
@@ -3629,11 +3657,20 @@ static void client_mix_process(audio_client_t c1, audio_client_t c2, audio_devic
             client_mix_volume(c1, d, m1, TX_DMA_SIZE / 2);
             client_mix_volume(c2, d, m2, TX_DMA_SIZE / 2);
 
-            //tws stream average, can use other mix algorithm
+            //tws stream average, use Cortex-M33 DSP SIMD SHADD16 when available
+#if defined(__ARM_FEATURE_DSP) && (__ARM_FEATURE_DSP == 1)
+            uint32_t *w1 = (uint32_t *)m1;
+            const uint32_t *w2 = (const uint32_t *)m2;
+            for (int i = 0; i < (TX_DMA_SIZE / 4); i++)
+            {
+                w1[i] = __SHADD16(w1[i], w2[i]);
+            }
+#else
             for (int i = 0; i < TX_DMA_SIZE / 2; i++)
             {
                 m1[i] = (m1[i] >> 1) + (m2[i] >> 1);
             }
+#endif
 
             rt_ringbuffer32_put(p_mix_rb, (rt_uint8_t *)m1, TX_DMA_SIZE);
         }
