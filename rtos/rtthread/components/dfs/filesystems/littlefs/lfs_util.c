@@ -5,6 +5,12 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include "lfs_util.h"
+#if defined(RT_USING_RTTHREAD)
+#include <rtconfig.h>
+#endif
+#if defined(SOC_SF32LB57X) && defined(BF0_HCPU)
+#include "drv_common.h"
+#endif
 
 // Only compile if user does not provide custom config
 #ifndef LFS_CONFIG
@@ -13,6 +19,12 @@
 // Software CRC implementation with small lookup table
 uint32_t lfs_crc(uint32_t crc, const void *buffer, size_t size)
 {
+#if defined(HAL_CRC_MODULE_ENABLED) && defined(SOC_SF32LB57X) && defined(BF0_HCPU)
+    if (size >= 16U)
+    {
+        return drv_hw_crc32_raw(crc, buffer, size);
+    }
+#endif
     static const uint32_t rtable[16] =
     {
         0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,

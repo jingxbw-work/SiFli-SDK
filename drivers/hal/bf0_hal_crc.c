@@ -94,6 +94,17 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_CRC_Init(CRC_HandleTypeDef *hcrc)
     /* Change CRC peripheral state */
     hcrc->State = HAL_CRC_STATE_BUSY;
 
+#ifdef RCC_MOD_CRC1
+    if (hcrc->Instance == hwp_crc1)
+        HAL_RCC_EnableModule(RCC_MOD_CRC1);
+#ifdef RCC_MOD_CRC2
+    else if (hcrc->Instance == hwp_crc2)
+        HAL_RCC_EnableModule(RCC_MOD_CRC2);
+#endif
+#elif defined(RCC_MOD_CRC)
+    HAL_RCC_EnableModule(RCC_MOD_CRC);
+#endif
+
     /* calculate CRC-32 */
     hcrc->Instance->CR = (HAL_CRC_POLYSIZE_32 << CRC_CR_POLYSIZE_Pos) | (HAL_CRC_DATASIZE_32 << CRC_CR_DATASIZE_Pos) | CRC_CR_REV_OUT | (1 << CRC_CR_REV_IN_Pos);
     hcrc->Instance->INIT = 0xFFFFFFFF;
@@ -172,30 +183,40 @@ __HAL_ROM_USED uint32_t HAL_CRC_Accumulate(CRC_HandleTypeDef *hcrc, uint8_t *pBu
     /* Change CRC peripheral state */
     hcrc->State = HAL_CRC_STATE_BUSY;
 
-    data = 0;
-    if (((uint32_t)(pBuffer)) & 3)                                  // First few bytes if not word aligned
+    if (BufferLength == 0U)
     {
-        int cnt = 4 - (((uint32_t)(pBuffer)) & 3);
-        for (index = 0; index < (uint32_t)cnt; index++, size++)
+        hcrc->State = HAL_CRC_STATE_READY;
+        __HAL_UNLOCK(hcrc);
+        return (hcrc->Instance->DR ^ g_crc_config[hcrc->Mode].xor_res);
+    }
+
+    data = 0;
+    if (((uint32_t)(pBuffer)) & 3U)                                 // First few bytes if not word aligned
+    {
+        uint32_t cnt = 4U - (((uint32_t)(pBuffer)) & 3U);
+        if (cnt > BufferLength)
+            cnt = BufferLength;
+        for (index = 0; index < cnt; index++)
         {
             uint32_t t = (uint32_t)pBuffer[index];
-            t <<= (8 * index);
+            t <<= (8U * index);
             data |= t;
         }
+        size = HAL_CRC_DATASIZE_8 + (int)cnt - 1;
 #if 0
         LOG_D("size=%d, data=0x%x\n", size, data);
 #endif
-        hcrc->Instance->CR = cr | ((size - 1) << CRC_CR_DATASIZE_Pos);
+        hcrc->Instance->CR = cr | ((uint32_t)size << CRC_CR_DATASIZE_Pos);
         hcrc->Instance->DR = data;
         while (0 == (hcrc->Instance->SR & CRC_SR_DONE));
     }
 
-    hcrc->Instance->CR |= (HAL_CRC_DATASIZE_32 << CRC_CR_DATASIZE_Pos);
+    hcrc->Instance->CR = cr | (HAL_CRC_DATASIZE_32 << CRC_CR_DATASIZE_Pos);
 #if 0
     LOG_D("index=%d, BufferLength=0x%x\n", index, BufferLength);
 #endif
     /* Enter Data to the CRC calculator */
-    for (; index < BufferLength - 3; index += 4)
+    for (; index + 4U <= BufferLength; index += 4U)
     {
         hcrc->Instance->DR = *(uint32_t *)(&(pBuffer[index]));
         while (0 == (hcrc->Instance->SR & CRC_SR_DONE));
@@ -205,17 +226,17 @@ __HAL_ROM_USED uint32_t HAL_CRC_Accumulate(CRC_HandleTypeDef *hcrc, uint8_t *pBu
     {
         int i;
         data = 0;
-        for (i = 0; index < BufferLength; index++, size++, i++)
+        for (i = 0; index < BufferLength; index++, i++)
         {
             uint32_t t = (uint32_t)pBuffer[index];
-            t <<= (8 * i);
+            t <<= (8U * (uint32_t)i);
             data |= t;
         }
         size = HAL_CRC_DATASIZE_8 + i - 1;
 #if 0
         LOG_D("Remain size=%d, data=0x%x\n", size, data);
 #endif
-        hcrc->Instance->CR = cr | (size << CRC_CR_DATASIZE_Pos);
+        hcrc->Instance->CR = cr | ((uint32_t)size << CRC_CR_DATASIZE_Pos);
         hcrc->Instance->DR = data;
         while (0 == (hcrc->Instance->SR & CRC_SR_DONE));
     }
@@ -256,6 +277,16 @@ __HAL_ROM_USED void HAL_CRC_Setmode_Customized(CRC_HandleTypeDef *hcrc, uint32_t
     hcrc->Instance->CR = g_crc_config[mode].cr_setting;
     hcrc->Mode = mode;
     __HAL_CRC_DR_RESET(hcrc);
+}
+
+uint32_t HAL_CRC_Update_CRC32_Raw(CRC_HandleTypeDef *hcrc, uint32_t raw_crc, const uint8_t *pBuffer, uint32_t BufferLength)
+{
+    if ((pBuffer == NULL) || (BufferLength == 0U))
+    {
+        return raw_crc;
+    }
+    HAL_CRC_Setmode_Customized(hcrc, __RBIT(raw_crc), 0x04C11DB7U, CRC_32);
+    return ~HAL_CRC_Accumulate(hcrc, (uint8_t *)pBuffer, BufferLength);
 }
 
 /**

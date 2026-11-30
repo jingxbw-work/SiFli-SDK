@@ -112,6 +112,11 @@ int8_t bt_tx_pwr_init_override(void);
 
 void rt_hw_systick_init(void);
 
+#ifdef HAL_CRC_MODULE_ENABLED
+uint32_t drv_hw_crc32_raw(uint32_t raw_crc, const void *data, size_t size);
+uint32_t drv_hw_crc32(uint32_t crc, const void *data, size_t size);
+#endif
+
 #ifdef BSP_USING_BUSMON
 
 /**

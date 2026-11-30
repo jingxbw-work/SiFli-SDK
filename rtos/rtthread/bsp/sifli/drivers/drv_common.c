@@ -1534,6 +1534,62 @@ void free_dma_friendly_sram(void *p)
 {
     dma_free(p);
 }
+
+#ifdef HAL_CRC_MODULE_ENABLED
+static struct rt_mutex s_hw_crc_lock;
+static volatile uint8_t s_hw_crc_lock_ready;
+
+uint32_t drv_hw_crc32_raw(uint32_t raw_crc, const void *data, size_t size)
+{
+    if (!data || size == 0)
+        return raw_crc;
+
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (!s_hw_crc_lock_ready)
+    {
+        if (rt_mutex_init(&s_hw_crc_lock, "hwcrc", RT_IPC_FLAG_PRIO) == RT_EOK)
+            s_hw_crc_lock_ready = 1;
+    }
+    uint8_t ready = s_hw_crc_lock_ready;
+    rt_hw_interrupt_enable(level);
+
+    if (ready && rt_thread_self() != RT_NULL && rt_interrupt_get_nest() == 0)
+        rt_mutex_take(&s_hw_crc_lock, RT_WAITING_FOREVER);
+
+#ifdef RT_USING_PM
+    rt_pm_request(PM_SLEEP_MODE_IDLE);
+    rt_pm_hw_device_start();
+#endif
+#ifdef RCC_MOD_CRC1
+    HAL_RCC_EnableModule(RCC_MOD_CRC1);
+#elif defined(RCC_MOD_CRC)
+    HAL_RCC_EnableModule(RCC_MOD_CRC);
+#endif
+
+    CRC_HandleTypeDef hcrc;
+    hcrc.Instance = hwp_crc;
+    hcrc.Lock = HAL_UNLOCKED;
+    hcrc.State = HAL_CRC_STATE_READY;
+    hcrc.Mode = CRC_32;
+
+    uint32_t res = HAL_CRC_Update_CRC32_Raw(&hcrc, raw_crc, (const uint8_t *)data, (uint32_t)size);
+
+#ifdef RT_USING_PM
+    rt_pm_hw_device_stop();
+    rt_pm_release(PM_SLEEP_MODE_IDLE);
+#endif
+
+    if (ready && rt_thread_self() != RT_NULL && rt_interrupt_get_nest() == 0)
+        rt_mutex_release(&s_hw_crc_lock);
+
+    return res;
+}
+
+uint32_t drv_hw_crc32(uint32_t crc, const void *data, size_t size)
+{
+    return ~drv_hw_crc32_raw(~crc, data, size);
+}
+#endif /* HAL_CRC_MODULE_ENABLED */
 /// @} drv_common
 /// @} bsp_driver
 /// @} file

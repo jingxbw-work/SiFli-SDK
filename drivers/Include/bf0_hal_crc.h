@@ -271,6 +271,7 @@ void HAL_CRC_Setmode(CRC_HandleTypeDef *hcrc, HAL_CRC_Mode mode);
   * @param  mode Mode for CRC calculation, but use customized initial value and poly
 */
 void HAL_CRC_Setmode_Customized(CRC_HandleTypeDef *hcrc, uint32_t init, uint32_t poly, HAL_CRC_Mode mode);
+uint32_t HAL_CRC_Update_CRC32_Raw(CRC_HandleTypeDef *hcrc, uint32_t raw_crc, const uint8_t *pBuffer, uint32_t BufferLength);
 
 
 /**
