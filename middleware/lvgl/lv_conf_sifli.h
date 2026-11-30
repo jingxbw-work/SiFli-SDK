@@ -14,6 +14,15 @@
 #include "lv_conf_kconfig_remap_v9.h"
 #include "lv_conf_kconfig_remap_v8.h"
 
+#if defined(LVGL_V9) && defined(PSRAM_CACHE_WB)
+    /* Cortex-M33 D-Cache lines are 32 bytes. Align LVGL draw buffers so DMA/EPIC
+     * destination invalidation cannot share a cache line with adjacent heap data. */
+    #if !defined(LV_DRAW_BUF_ALIGN) || (LV_DRAW_BUF_ALIGN < 32)
+        #undef LV_DRAW_BUF_ALIGN
+        #define LV_DRAW_BUF_ALIGN 32
+    #endif
+#endif
+
 #ifndef LV_USE_EXECUTION_CONTEXT
     #ifdef CONFIG_LV_USE_EXECUTION_CONTEXT
         #define LV_USE_EXECUTION_CONTEXT CONFIG_LV_USE_EXECUTION_CONTEXT
@@ -154,7 +163,7 @@
     */
     #if (16 == LV_COLOR_DEPTH)
         #define EPIC_YUV420_DITHER_LEVEL_DEFAULT  EPIC_DITHER_LEVEL_MIDDLE
-    #elif (24 == LV_COLOR_DEPTH)
+    #elif (8 == LV_COLOR_DEPTH) || (24 == LV_COLOR_DEPTH) || (32 == LV_COLOR_DEPTH)
         #define EPIC_YUV420_DITHER_LEVEL_DEFAULT  EPIC_DITHER_LEVEL_DISABLE
     #endif /* LV_COLOR_DEPTH */
     /*=======================

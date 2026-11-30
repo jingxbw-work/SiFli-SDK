@@ -665,6 +665,20 @@ static uint32_t EPIC_GetColorBitMask(uint32_t color_mode, Alpha_BlendTypeDef ble
         /* JPEG format is regarded as RGB888 */
         bit_mask = 0x00FFFFFF;
     }
+#ifdef EPIC_SUPPORT_GREYSCALE
+    else if (EPIC_COLOR_GRAY8 == color_mode)
+    {
+        bit_mask = 0x00FFFFFF;
+    }
+    else if (EPIC_COLOR_GRAY4 == color_mode)
+    {
+        bit_mask = 0x00F0F0F0;
+    }
+    else if (EPIC_COLOR_GRAY2 == color_mode)
+    {
+        bit_mask = 0x00C0C0C0;
+    }
+#endif /* EPIC_SUPPORT_GREYSCALE */
     else
     {
         HAL_ASSERT(0);
@@ -798,6 +812,52 @@ static uint32_t EPIC_GetOutputColorFormat(uint32_t color_mode)
 
     return ouput_color_format;
 }
+
+#ifdef EPIC_SUPPORT_GREYSCALE
+static inline bool EPIC_IsGrayOutputFormat(uint32_t o_format)
+{
+    return (EPIC_AHB_CTRL_O_FMT_GRAY8 == o_format)
+           || (EPIC_AHB_CTRL_O_FMT_GRAY4 == o_format)
+           || (EPIC_AHB_CTRL_O_FMT_GRAY2 == o_format);
+}
+
+/*
+ * SF32LB57X silicon erratum workaround:
+ * Switching EPIC AHB output from a non-grayscale format (e.g. ARGB8888
+ * offscreen sub-layer, RGB565, A8, or reset default) to GRAY8/GRAY4/GRAY2
+ * deadlocks the output pipeline at CANVAS_STAT1=(X=5, Y=1) unless EPIC is
+ * soft-reset before programming the new operation. EPIC_COMMAND_RESET clears
+ * the stuck output FSM (~0.1 us) while preserving LTab CLUT SRAM contents.
+ */
+static inline void EPIC_ResetBeforeGraySwitch(EPIC_HandleTypeDef *hepic, uint32_t new_o_format)
+{
+    if (!IS_REAL_INSTANCE(hepic->Instance))
+    {
+        return;
+    }
+
+    uint32_t prev_o_format = hepic->Instance->AHB_CTRL & EPIC_AHB_CTRL_O_FORMAT_Msk;
+    if (EPIC_IsGrayOutputFormat(new_o_format) && !EPIC_IsGrayOutputFormat(prev_o_format))
+    {
+        EPIC_TypeDef *inst = hepic->Instance;
+        inst->COMMAND = EPIC_COMMAND_RESET;
+        __DSB();
+        inst->COMMAND = 0U;
+        __DSB();
+#ifdef EPIC_SUPPORT_YUV
+        inst->COEF0 = 0x12A19204U;
+        inst->COEF1 = 0x000664D0U;
+#endif /* EPIC_SUPPORT_YUV */
+#ifdef EPIC_SUPPORT_JPEGD
+        inst->JPEG_ENG_CFG0 = 0x12A19204U;
+        inst->JPEG_ENG_CFG1 = 0x000664D0U;
+#endif /* EPIC_SUPPORT_JPEGD */
+        inst->GREY_CONV = 0x07596532U;
+    }
+}
+#else
+#define EPIC_ResetBeforeGraySwitch(hepic, new_o_format) ((void)0)
+#endif /* EPIC_SUPPORT_GREYSCALE */
 
 #ifdef EPIC_SUPPORT_MASK
 static uint32_t EPIC_GetMaskLayerColorFormat(uint32_t color_mode)
@@ -1543,15 +1603,80 @@ static HAL_StatusTypeDef EPIC_Apply_YUV_on_layer(EPIC_HandleTypeDef *hepic,
 
 
 #ifndef SF32LB55X
-/**
- * @brief  Allocate free lookup table
- *
- * @param  epic EPIC instance
- *
- * @retval Free lookup table id
- */
-static uint32_t EPIC_Allocate_L8Table(EPIC_TypeDef *epic)
+#ifdef EPIC_SUPPORT_L8
+/* Read-only 256-entry linear grayscale CLUT (ARGB8888: A=0xFF, R=G=B=i) */
+#define EPIC_GRAY_CLUT_ROW(b) \
+    (0xFF000000U | ((uint32_t)((b)+0) << 16) | ((uint32_t)((b)+0) << 8) | (uint32_t)((b)+0)), \
+    (0xFF000000U | ((uint32_t)((b)+1) << 16) | ((uint32_t)((b)+1) << 8) | (uint32_t)((b)+1)), \
+    (0xFF000000U | ((uint32_t)((b)+2) << 16) | ((uint32_t)((b)+2) << 8) | (uint32_t)((b)+2)), \
+    (0xFF000000U | ((uint32_t)((b)+3) << 16) | ((uint32_t)((b)+3) << 8) | (uint32_t)((b)+3)), \
+    (0xFF000000U | ((uint32_t)((b)+4) << 16) | ((uint32_t)((b)+4) << 8) | (uint32_t)((b)+4)), \
+    (0xFF000000U | ((uint32_t)((b)+5) << 16) | ((uint32_t)((b)+5) << 8) | (uint32_t)((b)+5)), \
+    (0xFF000000U | ((uint32_t)((b)+6) << 16) | ((uint32_t)((b)+6) << 8) | (uint32_t)((b)+6)), \
+    (0xFF000000U | ((uint32_t)((b)+7) << 16) | ((uint32_t)((b)+7) << 8) | (uint32_t)((b)+7))
+
+static const uint32_t s_epic_linear_gray_clut[EPIC_MAX_LOOKUP_TABLE_CNT] =
 {
+    EPIC_GRAY_CLUT_ROW(0),   EPIC_GRAY_CLUT_ROW(8),   EPIC_GRAY_CLUT_ROW(16),  EPIC_GRAY_CLUT_ROW(24),
+    EPIC_GRAY_CLUT_ROW(32),  EPIC_GRAY_CLUT_ROW(40),  EPIC_GRAY_CLUT_ROW(48),  EPIC_GRAY_CLUT_ROW(56),
+    EPIC_GRAY_CLUT_ROW(64),  EPIC_GRAY_CLUT_ROW(72),  EPIC_GRAY_CLUT_ROW(80),  EPIC_GRAY_CLUT_ROW(88),
+    EPIC_GRAY_CLUT_ROW(96),  EPIC_GRAY_CLUT_ROW(104), EPIC_GRAY_CLUT_ROW(112), EPIC_GRAY_CLUT_ROW(120),
+    EPIC_GRAY_CLUT_ROW(128), EPIC_GRAY_CLUT_ROW(136), EPIC_GRAY_CLUT_ROW(144), EPIC_GRAY_CLUT_ROW(152),
+    EPIC_GRAY_CLUT_ROW(160), EPIC_GRAY_CLUT_ROW(168), EPIC_GRAY_CLUT_ROW(176), EPIC_GRAY_CLUT_ROW(184),
+    EPIC_GRAY_CLUT_ROW(192), EPIC_GRAY_CLUT_ROW(200), EPIC_GRAY_CLUT_ROW(208), EPIC_GRAY_CLUT_ROW(216),
+    EPIC_GRAY_CLUT_ROW(224), EPIC_GRAY_CLUT_ROW(232), EPIC_GRAY_CLUT_ROW(240), EPIC_GRAY_CLUT_ROW(248)
+};
+#undef EPIC_GRAY_CLUT_ROW
+
+static const uint8_t *s_epic_hw_ltab_ptr[EPIC_LOOKUP_TABLES];
+static uint16_t s_epic_hw_ltab_cnt[EPIC_LOOKUP_TABLES];
+
+const uint8_t *HAL_EPIC_GetLinearGrayCLUT(void)
+{
+    return (const uint8_t *)s_epic_linear_gray_clut;
+}
+
+static void EPIC_WriteHwL8TableCached(EPIC_HandleTypeDef *hepic, uint32_t tab_id,
+                                      const uint8_t *pLTab, uint16_t LTab_Cnt)
+{
+    if ((0U == LTab_Cnt) || (NULL == pLTab))
+    {
+        return;
+    }
+    if (LTab_Cnt > EPIC_MAX_LOOKUP_TABLE_CNT)
+    {
+        LTab_Cnt = EPIC_MAX_LOOKUP_TABLE_CNT;
+    }
+    /* Skip redundant 1KB CLUT upload when the exact same CLUT is already resident
+     * in EPIC's LTab SRAM (verify boundary sentinels in case deep sleep cleared SRAM). */
+    if ((s_epic_hw_ltab_ptr[tab_id] == pLTab) && (s_epic_hw_ltab_cnt[tab_id] == LTab_Cnt))
+    {
+        uint32_t first_word, last_word;
+        memcpy(&first_word, pLTab, sizeof(uint32_t));
+        memcpy(&last_word, pLTab + ((uint32_t)(LTab_Cnt - 1U) << 2), sizeof(uint32_t));
+        if ((hepic->LTab[tab_id][0] == first_word) &&
+                (hepic->LTab[tab_id][LTab_Cnt - 1U] == last_word))
+        {
+            return;
+        }
+    }
+    memcpy((void *)hepic->LTab[tab_id], pLTab, ((uint32_t)LTab_Cnt) << 2);
+    s_epic_hw_ltab_ptr[tab_id] = pLTab;
+    s_epic_hw_ltab_cnt[tab_id] = LTab_Cnt;
+}
+#endif /* EPIC_SUPPORT_L8 */
+
+/**
+ * @brief  Allocate free lookup table (or share an active slot with identical CLUT)
+ *
+ * @param  hepic EPIC handle
+ * @param  pLTab Requested CLUT pointer (may match an already-bound slot)
+ *
+ * @retval Lookup table id or UINT32_MAX if none available
+ */
+static uint32_t EPIC_Allocate_L8Table(EPIC_HandleTypeDef *hepic, const uint8_t *pLTab)
+{
+    EPIC_TypeDef *epic = hepic->Instance;
 #if (1 == EPIC_LOOKUP_TABLES)
     uint32_t free_tables[1] = {1};
 #else
@@ -1575,10 +1700,10 @@ static uint32_t EPIC_Allocate_L8Table(EPIC_TypeDef *epic)
     {
         if ((EPIC_VL_CFG_ACTIVE | EPIC_VL_CFG_FMT_L8) == (Vlayer_x->CFG & (EPIC_VL_CFG_ACTIVE_Msk | EPIC_VL_CFG_FORMAT_Msk)))
         {
-            free_tables[(layer_x->MISC_CFG & EPIC_VL_MISC_CFG_CLUT_SEL_Msk) >> EPIC_VL_MISC_CFG_CLUT_SEL_Pos] = 0;
+            free_tables[(Vlayer_x->MISC_CFG & EPIC_VL_MISC_CFG_CLUT_SEL_Msk) >> EPIC_VL_MISC_CFG_CLUT_SEL_Pos] = 0;
         }
     }
-#else //After 52x, L2 is not suppoert L8 any more
+#else //After 52x, L2 is not support L8 any more
     layer_x = (EPIC_LayerxTypeDef *)&epic->L0_CFG;
     for (uint32_t i = 0; i < 2; i++, layer_x++)
     {
@@ -1591,13 +1716,29 @@ static uint32_t EPIC_Allocate_L8Table(EPIC_TypeDef *epic)
     Vlayer_x = (EPIC_VideoLayerxTypeDef *)&epic->VL_CFG;
     if ((EPIC_VL_CFG_ACTIVE | EPIC_VL_CFG_FMT_L8) == (Vlayer_x->CFG & (EPIC_VL_CFG_ACTIVE_Msk | EPIC_VL_CFG_FORMAT_Msk)))
     {
-        free_tables[(layer_x->MISC_CFG & EPIC_VL_MISC_CFG_CLUT_SEL_Msk) >> EPIC_VL_MISC_CFG_CLUT_SEL_Pos] = 0;
+        free_tables[(Vlayer_x->MISC_CFG & EPIC_VL_MISC_CFG_CLUT_SEL_Msk) >> EPIC_VL_MISC_CFG_CLUT_SEL_Pos] = 0;
     }
 #endif
     for (uint32_t i = 0; i < (sizeof(free_tables) / sizeof(free_tables[0])); i++)
     {
         if (free_tables[i]) return i;
     }
+
+#ifdef EPIC_SUPPORT_L8
+    if (pLTab != NULL)
+    {
+        for (uint32_t i = 0; i < EPIC_LOOKUP_TABLES; i++)
+        {
+            const uint8_t *active_ptr = hepic->RamInstance_used ? hepic->RamLTab[i] : s_epic_hw_ltab_ptr[i];
+            if (active_ptr == pLTab)
+            {
+                return i;
+            }
+        }
+    }
+#else
+    (void)pLTab;
+#endif /* EPIC_SUPPORT_L8 */
 
     return UINT32_MAX;
 }
@@ -1620,7 +1761,11 @@ static HAL_StatusTypeDef EPIC_Overwrite_L8Table(EPIC_HandleTypeDef *hepic, uint3
     }
     else
     {
+#ifdef EPIC_SUPPORT_L8
+        EPIC_WriteHwL8TableCached(hepic, tab_id, pLTab, LTab_Cnt);
+#else
         memcpy((void *)hepic->LTab[tab_id], pLTab, ((uint32_t)LTab_Cnt) << 2);
+#endif
     }
     return HAL_OK;
 }
@@ -1968,7 +2113,7 @@ static HAL_StatusTypeDef EPIC_ConfigLayer(EPIC_HandleTypeDef *hepic, EPIC_LAYER_
 #ifndef SF32LB55X
     if (EPIC_IS_LUT_COLOR_MODE(config->color_mode))
     {
-        uint32_t tab_id = EPIC_Allocate_L8Table(hepic->Instance);
+        uint32_t tab_id = EPIC_Allocate_L8Table(hepic, config->lookup_table);
 
         HAL_ASSERT(tab_id <= (EPIC_L0_MISC_CFG_CLUT_SEL_Msk >> EPIC_L0_MISC_CFG_CLUT_SEL_Pos));
         EPIC_Overwrite_L8Table(hepic, tab_id, config->lookup_table, config->lookup_table_size);
@@ -2171,7 +2316,7 @@ static inline void EPIC_DisableOutputLayer(EPIC_TypeDef *epic)
 static HAL_StatusTypeDef EPIC_ClipAndSetupOutputLayer(EPIC_TypeDef *epic,
         EPIC_BlendingDataType *output, EPIC_AreaTypeDef *p_clip_area)
 {
-    uint8_t color_depth;
+    uint8_t color_bits;
     int16_t x0;
     int16_t y0;
     int16_t x1;
@@ -2180,7 +2325,7 @@ static HAL_StatusTypeDef EPIC_ClipAndSetupOutputLayer(EPIC_TypeDef *epic,
     uint32_t layer_color_format;
 
     HAL_ASSERT(output->total_width >= output->width);
-    color_depth = EPIC_GetColorDepth(output->color_mode) >> 3;
+    color_bits = EPIC_GetColorDepth(output->color_mode);
     layer_color_format = EPIC_GetOutputColorFormat(output->color_mode);
 
 
@@ -2191,7 +2336,7 @@ static HAL_StatusTypeDef EPIC_ClipAndSetupOutputLayer(EPIC_TypeDef *epic,
         x1 = p_clip_area->x1;
         y1 = p_clip_area->y1;
 
-        offset = ((y0 - output->y_offset) * output->total_width + (x0 - output->x_offset)) * color_depth;
+        offset = (((uint32_t)(y0 - output->y_offset) * output->total_width + (uint32_t)(x0 - output->x_offset)) * color_bits) >> 3;
     }
     else
     {
@@ -2242,7 +2387,7 @@ static HAL_StatusTypeDef EPIC_ClipAndSetupOutputLayer(EPIC_TypeDef *epic,
         epic->CANVAS_BR_POS = MAKE_REG_VAL(x1, EPIC_CANVAS_BR_POS_X1_Msk, EPIC_CANVAS_BR_POS_X1_Pos)
                               | MAKE_REG_VAL(y1, EPIC_CANVAS_BR_POS_Y1_Msk, EPIC_CANVAS_BR_POS_Y1_Pos);
 
-        epic->AHB_STRIDE = (output->total_width - (x1 - x0 + 1)) * color_depth;
+        epic->AHB_STRIDE = (((uint32_t)output->total_width - (uint32_t)(x1 - x0 + 1)) * color_bits) >> 3;
         MODIFY_REG(epic->AHB_CTRL,
                    EPIC_AHB_CTRL_DESTINATION_Msk | EPIC_AHB_CTRL_O_FORMAT_Msk,
                    EPIC_AHB_CTRL_DEST_RAM | layer_color_format);
@@ -2252,6 +2397,13 @@ static HAL_StatusTypeDef EPIC_ClipAndSetupOutputLayer(EPIC_TypeDef *epic,
         else
             epic->AHB_CTRL &= ~EPIC_AHB_CTRL_GREY_ORDER;
 #endif /* EPIC_AHB_CTRL_GREY_ORDER */
+#ifdef EPIC_SUPPORT_GREYSCALE
+        if (EPIC_IS_GRAY_COLOR_MODE(output->color_mode))
+        {
+            /* Exact unity BT.601 weights: R=306, G=601, B=117 (sum=1024) so gray R=G=B=L maps 1:1. */
+            epic->GREY_CONV = 0x07596532;
+        }
+#endif /* EPIC_SUPPORT_GREYSCALE */
         epic->AHB_MEM = (uint32_t)output->data + offset;
         return HAL_OK;
     }
@@ -3248,7 +3400,7 @@ static HAL_StatusTypeDef EPIC_ConfigVideoLayer(EPIC_HandleTypeDef *epic_handle,
 
     if (EPIC_IS_LUT_COLOR_MODE(config->color_mode))
     {
-        uint32_t tab_id = EPIC_Allocate_L8Table(epic);
+        uint32_t tab_id = EPIC_Allocate_L8Table(epic_handle, config->lookup_table);
 
         HAL_ASSERT(tab_id <= (EPIC_VL_MISC_CFG_CLUT_SEL_Msk >> EPIC_VL_MISC_CFG_CLUT_SEL_Pos));
         EPIC_Overwrite_L8Table(epic_handle, tab_id, config->lookup_table, config->lookup_table_size);
@@ -3823,6 +3975,16 @@ static HAL_StatusTypeDef EPIC_ConfigJpegDec(EPIC_HandleTypeDef *epic,
         return HAL_ERROR;
     }
 
+    {
+        uint32_t aligned_w = (((uint32_t)jpeg_layer->width + 15U) >> 4) << 4;
+        uint32_t required_work_buf = aligned_w * 2U * 32U;
+        if (epic->jpegd_work_buf_size < required_work_buf)
+        {
+            epic->ErrorCode = __LINE__;
+            return HAL_ERROR;
+        }
+    }
+
     if ((end_col >= start_col) && (end_row >= start_row))
     {
         epic->coeng_state |= EPIC_COENG_STATE_JPEGD_FLAG;
@@ -4068,7 +4230,7 @@ static HAL_StatusTypeDef EPIC_ConfigMatrixTransLayer(EPIC_HandleTypeDef *hepic,
 #ifndef SF32LB55X
     if (EPIC_IS_LUT_COLOR_MODE(config->color_mode))
     {
-        uint32_t tab_id = EPIC_Allocate_L8Table(hepic->Instance);
+        uint32_t tab_id = EPIC_Allocate_L8Table(hepic, config->lookup_table);
 
         HAL_ASSERT(tab_id <= (EPIC_L0_MISC_CFG_CLUT_SEL_Msk >> EPIC_L0_MISC_CFG_CLUT_SEL_Pos));
         EPIC_Overwrite_L8Table(hepic, tab_id, config->lookup_table, config->lookup_table_size);
@@ -4459,7 +4621,8 @@ static void EPIC_InitRamInstance(EPIC_HandleTypeDef *hepic)
         hepic->RamInstance->JPEG_ENG_CFG1 = 0x000664D0;
 #endif /* EPIC_SUPPORT_JPEGD */
 #ifdef EPIC_SUPPORT_GREYSCALE
-        hepic->RamInstance->GREY_CONV = 0x07496532;
+        /* Exact unity BT.601 weights: R=306, G=601, B=117 (sum=1024) instead of reset 306+601+116=1023. */
+        hepic->RamInstance->GREY_CONV = 0x07596532;
 #endif /* EPIC_SUPPORT_GREYSCALE */
         // hepic->RamInstance->SETTING |= EPIC_SETTING_AUTO_GATE_EN;
     }
@@ -4484,6 +4647,7 @@ static void EPIC_CommitInstance(EPIC_HandleTypeDef *hepic)
         hepic->RamInstance_used = 0;
         hepic->Instance = hepic->HwInstance;
         EPIC_WaitDone(hepic);
+        EPIC_ResetBeforeGraySwitch(hepic, hepic->RamInstance->AHB_CTRL & EPIC_AHB_CTRL_O_FORMAT_Msk);
 #ifdef SF32LB55X
         memcpy((void *)&hepic->Instance->CANVAS_TL_POS, (const void *)&hepic->RamInstance->CANVAS_TL_POS,
                ((uint32_t)&hepic->Instance->VL_ROT_M_CFG3) - ((uint32_t)&hepic->Instance->CANVAS_TL_POS) + 1);
@@ -4499,19 +4663,14 @@ static void EPIC_CommitInstance(EPIC_HandleTypeDef *hepic)
 #ifdef EPIC_SUPPORT_L8
         if (hepic->RamLTabSize[0])
         {
-            memcpy((void *)hepic->LTab[0], (void *)hepic->RamLTab[0],
-                   ((uint32_t)hepic->RamLTabSize[0]) << 2);
-
-
+            EPIC_WriteHwL8TableCached(hepic, 0, hepic->RamLTab[0], hepic->RamLTabSize[0]);
             hepic->RamLTabSize[0] = 0;
         }
 
 #if (EPIC_LOOKUP_TABLES > 1)
         if (hepic->RamLTabSize[1])
         {
-            memcpy((void *)hepic->LTab[1], (void *)hepic->RamLTab[1],
-                   ((uint32_t)hepic->RamLTabSize[1]) << 2);
-
+            EPIC_WriteHwL8TableCached(hepic, 1, hepic->RamLTab[1], hepic->RamLTabSize[1]);
             hepic->RamLTabSize[1] = 0;
         }
 #endif /* EPIC_LOOKUP_TABLES > 1 */
@@ -4558,6 +4717,8 @@ HAL_StatusTypeDef HAL_EPIC_Init(EPIC_HandleTypeDef *epic)
     {
         epic->RamLTab[i] = NULL;
         epic->RamLTabSize[i] = 0;
+        s_epic_hw_ltab_ptr[i] = NULL;
+        s_epic_hw_ltab_cnt[i] = 0;
     }
 #endif /* EPIC_SUPPORT_L8 */
     EPIC_InitRamInstance(epic);
@@ -4663,6 +4824,7 @@ HAL_StatusTypeDef HAL_EPIC_BlendStart(EPIC_HandleTypeDef *epic,
     if (!EPIC_SUPPROT_OUT_FORMAT(dst->color_mode)) RETURN_ERROR(epic, HAL_ERROR);
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(dst->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordBlendingOp(epic, fg, bg, dst, alpha);
@@ -4754,7 +4916,8 @@ HAL_StatusTypeDef HAL_EPIC_BlendStart_IT(EPIC_HandleTypeDef *epic,
 
     if (!EPIC_SUPPROT_OUT_FORMAT(dst->color_mode)) RETURN_ERROR(epic, HAL_ERROR);
 
-    EPIC_ENABLE(epic);;
+    EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(dst->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordBlendingOp(epic, fg, bg, dst, alpha);
@@ -4822,6 +4985,7 @@ HAL_StatusTypeDef HAL_EPIC_BlendStartEx(EPIC_HandleTypeDef *epic,
     if (!EPIC_SUPPROT_OUT_FORMAT(output_layer->color_mode)) RETURN_ERROR(epic, HAL_ERROR);
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(output_layer->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordBlendingExOp(epic, input_layer, input_layer_num, output_layer);
@@ -4907,6 +5071,7 @@ HAL_StatusTypeDef HAL_EPIC_BlendStartEx_IT(EPIC_HandleTypeDef *epic,
     if (!EPIC_SUPPROT_OUT_FORMAT(output_layer->color_mode)) RETURN_ERROR(epic, HAL_ERROR);
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(output_layer->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordBlendingExOp(epic, input_layer, input_layer_num, output_layer);
@@ -4990,6 +5155,7 @@ HAL_StatusTypeDef HAL_EPIC_Rotate(EPIC_HandleTypeDef *epic, EPIC_TransformCfgTyp
 
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(dst->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordRotationOp(epic, rot_cfg, fg, bg, dst, alpha);
@@ -5095,6 +5261,7 @@ HAL_StatusTypeDef HAL_EPIC_Rotate_IT(EPIC_HandleTypeDef *epic, EPIC_TransformCfg
     }
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(dst->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordRotationOp(epic, rot_cfg, fg, bg, dst, alpha);
@@ -5184,6 +5351,7 @@ HAL_StatusTypeDef HAL_EPIC_FillStart_IT(EPIC_HandleTypeDef *epic, EPIC_FillingCf
     }
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(param->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordFillingOp(epic, param);
@@ -5229,6 +5397,7 @@ HAL_StatusTypeDef HAL_EPIC_FillStart(EPIC_HandleTypeDef *epic, EPIC_FillingCfgTy
     }
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(param->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordFillingOp(epic, param);
@@ -5280,6 +5449,7 @@ HAL_StatusTypeDef HAL_EPIC_Copy_IT(EPIC_HandleTypeDef *epic, EPIC_BlendingDataTy
     }
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(dst->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordCopyOp(epic, src, dst);
@@ -5404,6 +5574,7 @@ HAL_StatusTypeDef HAL_EPIC_FillGrad_IT(EPIC_HandleTypeDef *epic, EPIC_GradCfgTyp
     }
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(param->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordGradOp(epic, param);
@@ -5450,6 +5621,7 @@ HAL_StatusTypeDef HAL_EPIC_FillGrad(EPIC_HandleTypeDef *epic, EPIC_GradCfgTypeDe
     }
 
     EPIC_ENABLE(epic);
+    EPIC_ResetBeforeGraySwitch(epic, EPIC_GetOutputColorFormat(param->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordGradOp(epic, param);
@@ -5541,6 +5713,7 @@ HAL_StatusTypeDef HAL_EPIC_ContBlendStart(EPIC_HandleTypeDef *hepic,
     if (!EPIC_SUPPROT_OUT_FORMAT(output_layer->color_mode)) RETURN_ERROR(hepic, HAL_ERROR);
 
     EPIC_ENABLE(hepic);
+    EPIC_ResetBeforeGraySwitch(hepic, EPIC_GetOutputColorFormat(output_layer->color_mode));
 
 #ifdef EPIC_DEBUG
     EPIC_RecordContBlendingOp(hepic, input_layer, mask_layer, output_layer);
@@ -5555,7 +5728,16 @@ HAL_StatusTypeDef HAL_EPIC_ContBlendStart(EPIC_HandleTypeDef *hepic,
 #endif
     hepic->api_cfg.cont_cfg.epic_layer[CONT_BG_LAYER] = EPIC_LAYER_IDX_0;
     hepic->api_cfg.cont_cfg.color_format[CONT_FG_LAYER] = EPIC_GetLayerColorFormat(input_layer->color_mode);
-    hepic->api_cfg.cont_cfg.color_format[CONT_BG_LAYER] = EPIC_GetLayerColorFormat(output_layer->color_mode);
+#ifdef EPIC_SUPPORT_GREYSCALE
+    if (EPIC_OUTPUT_GRAY8 == output_layer->color_mode)
+    {
+        hepic->api_cfg.cont_cfg.color_format[CONT_BG_LAYER] = EPIC_GetLayerColorFormat(EPIC_INPUT_L8);
+    }
+    else
+#endif /* EPIC_SUPPORT_GREYSCALE */
+    {
+        hepic->api_cfg.cont_cfg.color_format[CONT_BG_LAYER] = EPIC_GetLayerColorFormat(output_layer->color_mode);
+    }
     hepic->api_cfg.cont_cfg.color_depth[CONT_FG_LAYER] = EPIC_GetColorDepth(input_layer->color_mode);
     hepic->api_cfg.cont_cfg.color_depth[CONT_BG_LAYER] = EPIC_GetColorDepth(output_layer->color_mode);
 
@@ -5581,7 +5763,30 @@ HAL_StatusTypeDef HAL_EPIC_ContBlendStart(EPIC_HandleTypeDef *hepic,
 #endif
 
     //BG
-    ret_v = EPIC_ContConfigLayer(hepic, CONT_BG_LAYER, output_layer);
+#ifdef EPIC_SUPPORT_GREYSCALE
+    if (EPIC_OUTPUT_GRAY8 == output_layer->color_mode)
+    {
+        EPIC_LayerConfigTypeDef bg_layer = *output_layer;
+        bg_layer.color_mode = EPIC_INPUT_L8;
+        bg_layer.alpha = EPIC_LAYER_OPAQUE;
+        bg_layer.lookup_table = (uint8_t *)HAL_EPIC_GetLinearGrayCLUT();
+        bg_layer.lookup_table_size = EPIC_MAX_LOOKUP_TABLE_CNT;
+        {
+            EPIC_LayerxTypeDef *bg_reg = ((EPIC_LayerxTypeDef *)&hepic->Instance->L0_CFG)
+                                         + hepic->api_cfg.cont_cfg.epic_layer[CONT_BG_LAYER];
+            uint32_t tab_id = EPIC_Allocate_L8Table(hepic, bg_layer.lookup_table);
+            HAL_ASSERT(tab_id <= (EPIC_L0_MISC_CFG_CLUT_SEL_Msk >> EPIC_L0_MISC_CFG_CLUT_SEL_Pos));
+            EPIC_Overwrite_L8Table(hepic, tab_id, bg_layer.lookup_table, bg_layer.lookup_table_size);
+            bg_reg->MISC_CFG &= ~EPIC_L0_MISC_CFG_CLUT_SEL_Msk;
+            bg_reg->MISC_CFG |= MAKE_REG_VAL(tab_id, EPIC_L0_MISC_CFG_CLUT_SEL_Msk, EPIC_L0_MISC_CFG_CLUT_SEL_Pos);
+        }
+        ret_v = EPIC_ContConfigLayer(hepic, CONT_BG_LAYER, &bg_layer);
+    }
+    else
+#endif /* EPIC_SUPPORT_GREYSCALE */
+    {
+        ret_v = EPIC_ContConfigLayer(hepic, CONT_BG_LAYER, output_layer);
+    }
     if (HAL_OK != ret_v) goto __EXIT;
 
 
@@ -5657,7 +5862,19 @@ HAL_StatusTypeDef HAL_EPIC_ContBlendRepeat(EPIC_HandleTypeDef *hepic,
 
 
         //BG
-        ret_v = EPIC_ContConfigXLayer(hepic, CONT_BG_LAYER, output_layer);
+#ifdef EPIC_SUPPORT_GREYSCALE
+        if (EPIC_OUTPUT_GRAY8 == output_layer->color_mode)
+        {
+            EPIC_LayerConfigTypeDef bg_layer = *output_layer;
+            bg_layer.color_mode = EPIC_INPUT_L8;
+            bg_layer.alpha = EPIC_LAYER_OPAQUE;
+            ret_v = EPIC_ContConfigXLayer(hepic, CONT_BG_LAYER, &bg_layer);
+        }
+        else
+#endif /* EPIC_SUPPORT_GREYSCALE */
+        {
+            ret_v = EPIC_ContConfigXLayer(hepic, CONT_BG_LAYER, output_layer);
+        }
         if (HAL_OK != ret_v) goto __EXIT;
 
 
@@ -5948,6 +6165,13 @@ HAL_StatusTypeDef HAL_EPIC_BlendFastStart_Init(EPIC_HandleTypeDef *hepic)
     EPIC_DisableVideoLayer(hepic->Instance);
     EPIC_DisableMaskLayer(hepic->Instance);
     hepic->Instance->CANVAS_BG = 0;
+#ifdef EPIC_SUPPORT_L8
+    for (uint32_t i = 0; i < EPIC_LOOKUP_TABLES; i++)
+    {
+        hepic->RamLTab[i] = NULL;
+        hepic->RamLTabSize[i] = 0;
+    }
+#endif /* EPIC_SUPPORT_L8 */
 
 
 #ifdef HAL_EZIP_MODULE_ENABLED

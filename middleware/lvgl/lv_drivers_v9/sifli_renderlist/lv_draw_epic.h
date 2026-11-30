@@ -57,6 +57,8 @@ void lv_draw_epic_label(lv_draw_task_t *draw_task, const lv_draw_label_dsc_t *ds
 
 void lv_draw_epic_border(lv_draw_task_t *draw_task, const lv_draw_border_dsc_t *dsc,
                          const lv_area_t *coords);
+void lv_draw_epic_box_shadow(lv_draw_task_t *draw_task, const lv_draw_box_shadow_dsc_t *dsc,
+                             const lv_area_t *coords);
 void lv_draw_epic_arc(lv_draw_task_t *draw_task, const lv_draw_arc_dsc_t *dsc, const lv_area_t *coords);
 void lv_draw_epic_line(lv_draw_task_t *draw_task, const lv_draw_line_dsc_t *dsc);
 
@@ -72,8 +74,14 @@ bool render_list_is_offscreen_layer(const lv_layer_t *layer);
 
 int render_list_create_main_frame(lv_display_t *disp);
 int render_list_submit_main_frame(void);
+int render_list_submit_main_frame_area(const lv_area_t *area);
+void render_list_discard_main_frame(void);
 drv_epic_render_list_t render_list_get_current_frame_handle(void);
 int render_list_release_by_handle(drv_epic_render_list_t rl);
+
+typedef void (*lv_lcd_render_band_cb_t)(const EPIC_LayerConfigTypeDef *p_dst, lv_display_t *disp, uint32_t last);
+void lv_lcd_set_render_band_cb(lv_lcd_render_band_cb_t cb);
+bool lv_lcd_has_render_band_cb(void);
 /**********************
  *      MACROS
  **********************/

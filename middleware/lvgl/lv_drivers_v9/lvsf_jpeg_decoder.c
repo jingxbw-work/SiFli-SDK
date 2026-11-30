@@ -13,6 +13,7 @@
 #if (1 == LV_USE_DRAW_EPIC) && defined(LV_USE_SIFLI_JPEGD)
 
 #include "../../misc/lv_fs_private.h"
+#include "drv_epic.h"
 #include <string.h>
 
 /*********************
@@ -165,9 +166,56 @@ static void decoder_close(lv_image_decoder_t *decoder, lv_image_decoder_dsc_t *d
 
 static int is_jpg(const uint8_t *raw_data, size_t len)
 {
-    const uint8_t jpg_signature[] = {0xFF, 0xD8, 0xFF,  0xE0,  0x00,  0x10, 0x4A,  0x46, 0x49, 0x46};
-    if (len < sizeof(jpg_signature)) return false;
-    return memcmp(jpg_signature, raw_data, sizeof(jpg_signature)) == 0;
+    if (!raw_data || len < 4 || raw_data[0] != 0xFF || raw_data[1] != 0xD8 || raw_data[2] != 0xFF)
+        return false;
+
+    /* Parse JPEG markers to accept both JFIF and EXIF baseline 4:2:0 JPEGs
+     * while rejecting progressive/unsupported SOFs or widths exceeding EPIC JPEGD work buf. */
+    size_t pos = 2;
+    while (pos + 1 < len)
+    {
+        if (raw_data[pos] != 0xFF) return false;
+        while (pos < len && raw_data[pos] == 0xFF) ++pos;
+        if (pos >= len) return false;
+        uint8_t marker = raw_data[pos++];
+        if (marker == 0xD9 || marker == 0xDA) return false; /* EOI or SOS before SOF0 */
+        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) continue;
+        if (pos + 2 > len) return false;
+        uint16_t seg_len = ((uint16_t)raw_data[pos] << 8) | raw_data[pos + 1];
+        if (seg_len < 2 || pos + seg_len > len) return false;
+
+        if (marker == 0xC0) /* SOF0: Baseline DCT */
+        {
+            if (seg_len < 17) return false;
+            uint8_t precision = raw_data[pos + 2];
+            uint16_t h = ((uint16_t)raw_data[pos + 3] << 8) | raw_data[pos + 4];
+            uint16_t w = ((uint16_t)raw_data[pos + 5] << 8) | raw_data[pos + 6];
+            uint8_t ncomp = raw_data[pos + 7];
+            if (precision != 8 || !w || !h || ncomp != 3) return false;
+            /* Require YCbCr 4:2:0 sampling factors: Y=2x2, Cb=1x1, Cr=1x1 */
+            if (raw_data[pos + 9] != 0x22 || raw_data[pos + 12] != 0x11 || raw_data[pos + 15] != 0x11)
+                return false;
+#ifdef HAL_JPEGD_MODULE_ENABLED
+            EPIC_HandleTypeDef *hepic = drv_get_epic_handle();
+            if (hepic && hepic->jpegd_work_buf_size > 0)
+            {
+                JPEGD_DecodeConfigTypeDef cfg = {0};
+                cfg.output_mode = HAL_JPEGD_OUTPUT_EPIC;
+                cfg.width = w;
+                cfg.height = h;
+                int need = HAL_JPEGD_GetBufferSize(NULL, &cfg);
+                if (need <= 0 || (uint32_t)need > hepic->jpegd_work_buf_size)
+                    return false;
+            }
+#endif
+            return true;
+        }
+        /* Reject progressive (0xC2) and other non-baseline SOF markers */
+        if (marker >= 0xC1 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC)
+            return false;
+        pos += seg_len;
+    }
+    return false;
 }
 
 #endif /*LV_USE_DRAW_EPIC*/

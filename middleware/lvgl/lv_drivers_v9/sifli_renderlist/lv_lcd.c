@@ -28,7 +28,7 @@
     #include "drv_lcd_fb.h"
 #endif
 
-#if (16 != LV_COLOR_DEPTH) && (24 != LV_COLOR_DEPTH) && (32 != LV_COLOR_DEPTH)
+#if (8 != LV_COLOR_DEPTH) && (16 != LV_COLOR_DEPTH) && (24 != LV_COLOR_DEPTH) && (32 != LV_COLOR_DEPTH)
     #error "Unsupported color depth"
 #endif
 
@@ -79,11 +79,26 @@ static rt_device_t device;
 static struct rt_device_graphic_info info;
 struct rt_semaphore lcd_sema;
 static lv_display_t *disp;
+static lv_lcd_render_band_cb_t s_render_band_cb;
 
-#if (LV_COLOR_DEPTH == 24)
+void lv_lcd_set_render_band_cb(lv_lcd_render_band_cb_t cb)
+{
+    s_render_band_cb = cb;
+}
+
+bool lv_lcd_has_render_band_cb(void)
+{
+    return s_render_band_cb != NULL;
+}
+
+#if (LV_COLOR_DEPTH == 8)
+    typedef uint8_t lv_fb_color_t;
+#elif (LV_COLOR_DEPTH == 24)
     typedef lv_color_t lv_fb_color_t;
 #elif (LV_COLOR_DEPTH == 16)
     typedef lv_color16_t lv_fb_color_t;
+#elif (LV_COLOR_DEPTH == 32)
+    typedef lv_color32_t lv_fb_color_t;
 #endif
 
 /**************************************************
@@ -168,7 +183,9 @@ static void update_fb(void)
     lcd_fb_desc_t fb_dsc;
     uint16_t cf;
 
-    if (16 == LV_COLOR_DEPTH)
+    if (8 == LV_COLOR_DEPTH)
+        cf = RTGRAPHIC_PIXEL_FORMAT_L8;
+    else if (16 == LV_COLOR_DEPTH)
         cf = RTGRAPHIC_PIXEL_FORMAT_RGB565;
     else if (24 == LV_COLOR_DEPTH)
         cf = RTGRAPHIC_PIXEL_FORMAT_RGB888;
@@ -215,6 +232,13 @@ static void rounder_cb(lv_event_t *e)
 
 static void render_start(lv_event_t *e)
 {
+    LV_UNUSED(e);
+    /* When an external band consumer (e.g. EPD) is installed, LVGL creates main-frame
+     * render lists lazily per dirty area after epd_refresh gates and L8 bypass run. */
+    if (s_render_band_cb != NULL)
+    {
+        return;
+    }
 #if defined(LCD_FB_USING_TWO_COMPRESSED)||defined(LCD_FB_USING_TWO_UNCOMPRESSED)
     if (disp->inv_p > 0)
     {
@@ -281,6 +305,18 @@ static rt_err_t lcd_flush_done(rt_device_t dev, void *buffer)
 
 uint8_t drv_gpu_is_cached_ram(uint32_t start, uint32_t len)
 {
+#ifndef FRAME_BUFFER_IN_PSRAM
+    if ((start >= (uint32_t)&buf1_1[0]) && (start + len <= (uint32_t)&buf1_1[0] + sizeof(buf1_1)))
+    {
+        return 0;
+    }
+#if defined(LV_FB_TWO_NOT_SCREEN_SIZE) || defined(LV_FB_TWO_SCREEN_SIZE)
+    if ((start >= (uint32_t)&buf1_2[0]) && (start + len <= (uint32_t)&buf1_2[0] + sizeof(buf1_2)))
+    {
+        return 0;
+    }
+#endif
+#endif
 #ifndef LCD_FB_USING_NONE
     uint32_t uncached_start, uncached_end;
 
@@ -307,6 +343,17 @@ uint8_t drv_gpu_is_cached_ram(uint32_t start, uint32_t len)
 void main_frame_render_done_callback(drv_epic_render_list_t rl, EPIC_LayerConfigTypeDef *p_dst, void *usr_data, uint32_t last)
 {
     lv_display_t *disp = (lv_display_t *)usr_data;
+
+    if (s_render_band_cb != NULL)
+    {
+        s_render_band_cb(p_dst, disp, last);
+        if (last && rl)
+        {
+            render_list_release_by_handle(rl);
+        }
+        return;
+    }
+
     LV_UNUSED(disp);
 
     if (p_dst)
@@ -366,7 +413,7 @@ static void lcd_flush(lv_display_t *disp_drv, const lv_area_t *refresh_area, uin
 {
     (void)color_p;
 
-    render_list_submit_main_frame();
+    render_list_submit_main_frame_area(refresh_area);
 
     if ((refresh_area->x1 > refresh_area->x2) || (refresh_area->y1 > refresh_area->y2))
     {
@@ -417,13 +464,17 @@ void lv_lcd_init(const char *name)
         rt_device_control(device, RTGRAPHIC_CTRL_GET_INFO, &info);
     }
 
+#if !defined(LCD_USING_EPD_E0470A03_V10_57)
     if ((info.bits_per_pixel != LV_COLOR_DEPTH) && (info.bits_per_pixel != 32 && LV_COLOR_DEPTH != 24))
     {
         rt_kprintf("Warning: framebuffer color depth(%d) mismatch! (Should match with LV_COLOR_DEPTH)\n",
                    info.bits_per_pixel);
     }
+#endif
 
-    if (16 == LV_COLOR_DEPTH)
+    if (8 == LV_COLOR_DEPTH)
+        cf = RTGRAPHIC_PIXEL_FORMAT_L8;
+    else if (16 == LV_COLOR_DEPTH)
         cf = RTGRAPHIC_PIXEL_FORMAT_RGB565;
     else if (24 == LV_COLOR_DEPTH)
         cf = RTGRAPHIC_PIXEL_FORMAT_RGB888;
@@ -455,8 +506,12 @@ void lv_lcd_init(const char *name)
 
     rt_sem_init(&lcd_sema, "lv_lcd", 1, RT_IPC_FLAG_FIFO);
     lv_display_set_draw_buffers(disp, &draw_buf, NULL);
-
+#if defined(LCD_USING_EPD_E0470A03_V10_57)
+    disp->stride_is_auto = 1;
+    lv_display_set_render_mode(disp, LV_DISPLAY_RENDER_MODE_DIRECT);
+#else
     lv_display_set_render_mode(disp, LV_DISPLAY_RENDER_MODE_FULL);
+#endif
 
     uint32_t align_size = (info.draw_align != 0) ? info.draw_align : 1;
     int32_t offset_x = 0;

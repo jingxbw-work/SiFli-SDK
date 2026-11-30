@@ -39,7 +39,7 @@ float cpu_get_usage(void)
 static uint32_t frame_cnt = 0;
 static float fps;
 
-#if LV_USE_TINY_TTF
+#if LV_USE_TINY_TTF && (defined(TINY_TTF_CACHE_IN_SRAM_STANDALONE) || defined(TINY_TTF_CACHE_IN_PSRAM))
 static void * app_tiny_ttf_draw_buf_malloc(size_t size, lv_color_format_t color_format)
 {
     LV_UNUSED(color_format);
@@ -526,6 +526,7 @@ int gui_lib_init(void)
 
     lv_init();
 #if LV_USE_TINY_TTF
+#if defined(TINY_TTF_CACHE_IN_SRAM_STANDALONE) || defined(TINY_TTF_CACHE_IN_PSRAM)
     lv_draw_buf_handlers_init(lv_draw_buf_get_font_handlers(),
                               app_tiny_ttf_draw_buf_malloc,
                               app_tiny_ttf_draw_buf_free,
@@ -534,6 +535,7 @@ int gui_lib_init(void)
                               NULL,
                               NULL,
                               lv_draw_buf_width_to_stride);
+#endif
     extern void lv_font_tiny_init(void);
     lv_font_tiny_init();
 #endif

@@ -1460,6 +1460,23 @@ inline static void area_copy(drv_epic_mask_area_t *dest, const drv_epic_mask_are
     dest->y2 = src->y2;
 }
 
+#if defined(DRV_EPIC_ALLOC_USE_ANIM_HEAP)
+#include "app_mem.h"
+static inline void *mem_alloc(size_t size)
+{
+    return app_anim_alloc(size);
+}
+
+static void *mem_alloc_zeroed(size_t size)
+{
+    return app_anim_calloc(1, size);
+}
+
+static void mem_free(void *data)
+{
+    app_anim_free(data);
+}
+#else
 static inline void *mem_alloc(size_t size)
 {
     void *alloc = rt_malloc(size);
@@ -1478,6 +1495,7 @@ static void mem_free(void *data)
 {
     rt_free(data);
 }
+#endif
 
 static inline void memzero(void *dst, size_t len)
 {

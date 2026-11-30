@@ -16,6 +16,20 @@
     EPIC_DrvTypeDef *gp_drv_epic = NULL;
 #endif
 
+static inline void normalize_dst_as_bg(EPIC_LayerConfigTypeDef *bg, const EPIC_LayerConfigTypeDef *src_dst)
+{
+    *bg = *src_dst;
+#ifdef EPIC_SUPPORT_GREYSCALE
+    if (EPIC_OUTPUT_GRAY8 == bg->color_mode)
+    {
+        bg->color_mode = EPIC_INPUT_L8;
+        bg->lookup_table = (uint8_t *)HAL_EPIC_GetLinearGrayCLUT();
+        bg->lookup_table_size = EPIC_MAX_LOOKUP_TABLE_CNT;
+        bg->alpha = EPIC_LAYER_OPAQUE;
+    }
+#endif /* EPIC_SUPPORT_GREYSCALE */
+}
+
 static void inline _to_mask_area_type(drv_epic_mask_area_t *dst, const EPIC_AreaTypeDef *src)
 {
     dst->x1 = src->x0;
@@ -293,7 +307,7 @@ static void draw_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigTypeDef *p_m
             }
 
 
-            memcpy(&input_layers[0], dst, sizeof(EPIC_LayerConfigTypeDef));
+            normalize_dst_as_bg(&input_layers[0], dst);
             ret =  Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)((uint32_t)3), &output_layer);
         }
 #ifndef SF32LB55X
@@ -315,7 +329,7 @@ static void draw_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigTypeDef *p_m
                 input_layers[1].color_en = true;
             }
 
-            memcpy(&input_layers[0], dst, sizeof(EPIC_LayerConfigTypeDef));
+            normalize_dst_as_bg(&input_layers[0], dst);
             ret =  Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)((uint32_t)2), &output_layer);
         }
 #else /* !SF32LB55X */
@@ -580,7 +594,7 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
             if (image)
             {
                 merge_image_mask(p_mask_layer, p_extra_mask_layer);
-                input_layers[0] = output_layer;
+                normalize_dst_as_bg(&input_layers[0], &output_layer);
                 uint8_t input_layer_num = 3;
                 if (p_rect_desc->fill_bg)
                 {
@@ -613,7 +627,7 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
                     merge_image_mask(p_mask_layer, p_extra_mask_layer);
                 }
 
-                input_layers[0] = output_layer; //Setup bg layer
+                normalize_dst_as_bg(&input_layers[0], &output_layer); //Setup bg layer
                 ret =  Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)((uint32_t)3), &output_layer);
                 DRV_EPIC_ASSERT(HAL_OK == ret);
             }
@@ -771,7 +785,7 @@ static rt_err_t render_arc_vglite(drv_epic_operation *operation, EPIC_LayerConfi
             output.y_offset = top;
             output.width = width;
             output.height = height;
-            layers[0] = output;
+            normalize_dst_as_bg(&layers[0], &output);
             layers[1] = *image;
             if (Call_Hal_Api(HAL_API_BLEND_EX, layers, (void *)3, &output) != HAL_OK)
             {
@@ -2185,7 +2199,7 @@ static void render_image(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDe
 
     uint32_t input_layer_cnt = 2;
 
-    memcpy(&input_layers[0], dst, sizeof(EPIC_LayerConfigTypeDef));
+    normalize_dst_as_bg(&input_layers[0], dst);
     memcpy(&input_layers[1], &p_operation->desc.blend.layer, sizeof(EPIC_LayerConfigTypeDef));
     if (p_operation->mask.data)
     {
@@ -2637,14 +2651,57 @@ static rt_err_t render(drv_epic_render_list_t list)
     return ret_v;
 }
 
+#ifdef SF32LB57X
+static inline bool op_needs_coord_split(const drv_epic_operation *op)
+{
+    if (DRV_EPIC_DRAW_IMAGE == op->op)
+    {
+        const EPIC_TransformCfgTypeDef *t = &op->desc.blend.layer.transform_cfg;
+        return (t->angle != 0) || (t->h_mirror != 0) || (t->v_mirror != 0)
+               || (t->scale_x != EPIC_INPUT_SCALE_NONE) || (t->scale_y != EPIC_INPUT_SCALE_NONE)
+               || (t->type != 0) || (t->trans_matrix != NULL);
+    }
+    if (DRV_EPIC_DRAW_RECT == op->op)
+    {
+        if (op->desc.rectangle.grad_color_en) return true;
+        if (op->desc.rectangle.bg_image)
+        {
+            const EPIC_TransformCfgTypeDef *t = &op->desc.rectangle.bg_image->layer.transform_cfg;
+            return (t->angle != 0) || (t->h_mirror != 0) || (t->v_mirror != 0)
+                   || (t->scale_x != EPIC_INPUT_SCALE_NONE) || (t->scale_y != EPIC_INPUT_SCALE_NONE)
+                   || (t->type != 0) || (t->trans_matrix != NULL);
+        }
+    }
+    return false;
+}
+
+static bool rl_needs_coord_split(const priv_render_list_t *rl)
+{
+    rt_list_t *pos;
+    rt_list_for_each(pos, (&rl->src_list))
+    {
+        const drv_epic_operation *op = rt_list_entry(pos, drv_epic_operation, list);
+        if (op_needs_coord_split(op)) return true;
+    }
+    return false;
+}
+#endif /* SF32LB57X */
+
 static rt_err_t render_list(priv_render_list_t *rl)
 {
     __DEBUG_RENDER_LIST_START__;
 
     rt_err_t ret;
+#ifdef SF32LB57X
+    /* SF32LB57X TL_POS/BR_POS registers are 13-bit (0..8191). Only transformed
+     * operations require the conservative EPIC_COORDINATES_MAX tile split. */
+    const int16_t coord_max = rl_needs_coord_split(rl) ? EPIC_COORDINATES_MAX : 4096;
+#else
+    const int16_t coord_max = EPIC_COORDINATES_MAX;
+#endif
 
     /* If both the width and height do not exceed the maximum values, render directly. */
-    if (rl->dst.width <= EPIC_COORDINATES_MAX && rl->dst.height <= EPIC_COORDINATES_MAX)
+    if (rl->dst.width <= coord_max && rl->dst.height <= coord_max)
     {
         return render((drv_epic_render_list_t)rl);
     }
@@ -2661,24 +2718,24 @@ static rt_err_t render_list(priv_render_list_t *rl)
         int16_t max_rows = rl->dst.y_offset + rl->dst.height - 1;
 
         /* Vertical block rendering */
-        for (int16_t start_rows = dst.y_offset; start_rows <= max_rows; start_rows += EPIC_COORDINATES_MAX)
+        for (int16_t start_rows = dst.y_offset; start_rows <= max_rows; start_rows += coord_max)
         {
             render_area.y0 = start_rows;
 
-            if (start_rows + EPIC_COORDINATES_MAX - 1 >= max_rows)
+            if (start_rows + coord_max - 1 >= max_rows)
                 render_area.y1 = max_rows;
             else
-                render_area.y1 = start_rows + EPIC_COORDINATES_MAX - 1;
+                render_area.y1 = start_rows + coord_max - 1;
 
             /* Horizontal block rendering */
-            for (int16_t start_columns = dst.x_offset; start_columns <= max_columns; start_columns += EPIC_COORDINATES_MAX)
+            for (int16_t start_columns = dst.x_offset; start_columns <= max_columns; start_columns += coord_max)
             {
                 render_area.x0 = start_columns;
 
-                if (start_columns + EPIC_COORDINATES_MAX - 1 >= max_columns)
+                if (start_columns + coord_max - 1 >= max_columns)
                     render_area.x1 = max_columns;
                 else
-                    render_area.x1 = start_columns + EPIC_COORDINATES_MAX - 1;
+                    render_area.x1 = start_columns + coord_max - 1;
 
                 clip_layer_to_area((EPIC_BlendingDataType *)&rl->dst,
                                    (const uint8_t *)dst.data, dst.x_offset, dst.y_offset, &render_area);

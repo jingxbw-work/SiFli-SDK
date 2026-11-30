@@ -264,9 +264,9 @@ static void print_ExLayerInfo(const char *name, const EPIC_LayerConfigTypeDef *p
 static void print_epic_op_history(void)
 {
     LOG_E("epic_op_history cur=%d", epic->op_hist->idx);
-    uint8_t i = epic->op_hist->idx;
-
+    for (uint8_t step = 0; step < EPIC_OP_HIST_DEPTH; step++)
     {
+        uint8_t i = (epic->op_hist->idx + 1 + step) % EPIC_OP_HIST_DEPTH;
 
         LOG_E("hist[%d]", i);
         EPIC_OpParamTypeDef *param = &(epic->op_hist->hist[i].param);
@@ -390,6 +390,21 @@ void print_gpu_error_info(void)
         {
             LOG_E("EOF IRQ=%x, MASK=%x", epic->Instance->EOF_IRQ & (EPIC_EOF_IRQ_IRQ_STATUS_Msk | EPIC_EOF_IRQ_IRQ_CAUSE_Msk),
                   epic->Instance->SETTING & EPIC_SETTING_EOF_IRQ_MASK);
+            LOG_E("REGS: CMD=%x STAT=%x SET=%x TL=%x BR=%x BG=%x",
+                  epic->Instance->COMMAND, epic->Instance->STATUS, epic->Instance->SETTING,
+                  epic->Instance->CANVAS_TL_POS, epic->Instance->CANVAS_BR_POS, epic->Instance->CANVAS_BG);
+            LOG_E("LAYERS: VL=%x L0=%x L1=%x L2=%x MASK=%x COENG=%x",
+                  epic->Instance->VL_CFG, epic->Instance->L0_CFG, epic->Instance->L1_CFG,
+                  epic->Instance->L2_CFG, epic->Instance->MASK_CFG, epic->Instance->COENG_CFG);
+            LOG_E("OUT: AHB_CTRL=%x MEM=%x STRIDE=%x GREY=%x DITH=%x",
+                  epic->Instance->AHB_CTRL, epic->Instance->AHB_MEM, epic->Instance->AHB_STRIDE,
+                  epic->Instance->GREY_CONV, epic->Instance->DITHER_CONF);
+#ifdef SF32LB57X
+            LOG_E("HWSTAT: C0=%x C1=%x ENG=%x OL=%x OL2=%x VL=%x ML=%x MEM=%x",
+                  epic->Instance->CANVAS_STAT0, epic->Instance->CANVAS_STAT1, epic->Instance->ENG_STAT,
+                  epic->Instance->OL_STAT, epic->Instance->OL2_STAT, epic->Instance->VL_STAT,
+                  epic->Instance->ML_STAT, epic->Instance->MEM_IF_STAT);
+#endif
 
 
             if (epic->Instance->VL_CFG & EPIC_VL_CFG_ACTIVE)
