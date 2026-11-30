@@ -36,13 +36,34 @@ int epd_wave_get_mode(void) { return manual; }
 void epd_wave_set_mode(int mode)
 {
     if (mode == -1 || mode == 0 || mode == 1 || mode == 3 ||
-        mode == EPD_WAVE_GL16_FAST || mode == WAVE_MODE_PARTIAL || mode == EPD_WAVE_TEXT)
+        mode == EPD_WAVE_GL16_FAST || mode == WAVE_MODE_PARTIAL ||
+        mode == EPD_WAVE_TEXT || mode == EPD_WAVE_DU_FAST || mode == EPD_WAVE_A2_ULTRA)
         manual = mode;
 }
 
-/* The composite is fitted to the BIN's [27,30) table, selected at 28 C. */
-int epd_wave_get_tempzone(void) { return 10; }
-void epd_wave_set_tempzone(int zone) { (void)zone; }
+void epd_wave_set_temperature(int temp_c)
+{
+    ref57_wave_set_temperature(temp_c);
+}
+
+int epd_wave_get_temperature(void)
+{
+    return ref57_wave_get_temperature();
+}
+
+int epd_wave_get_tempzone(void)
+{
+    static const int8_t upper[13] = {0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 38};
+    int temp = ref57_wave_get_temperature();
+    for (int zone = 0; zone < 13; ++zone)
+        if (temp < upper[zone]) return zone;
+    return 13;
+}
+void epd_wave_set_tempzone(int zone)
+{
+    static const int8_t mid[14] = {-5, 1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 35, 42};
+    if (zone >= 0 && zone < 14) ref57_wave_set_temperature(mid[zone]);
+}
 
 void epd_wave_request_full(void)
 {
@@ -93,7 +114,13 @@ uint32_t epd_wave_table_get_frames(int temperature, EpdDrawMode mode)
             full = since_full + 1u >= (unsigned)period;
         selected = WAVE_MODE_FULL;
         if (!full)
-            selected = mode == EPD_DRAW_MODE_INPUT ? 1 : EPD_WAVE_GL16_FAST;
+        {
+            if (mode == EPD_DRAW_MODE_A2) selected = EPD_WAVE_A2_ULTRA;
+            else if (mode == EPD_DRAW_MODE_FAST) selected = EPD_WAVE_DU_FAST;
+            else if (mode == EPD_DRAW_MODE_INPUT) selected = 1;
+            else if (mode == EPD_DRAW_MODE_PARTIAL) selected = EPD_WAVE_GL16_FAST;
+            else selected = WAVE_MODE_PARTIAL;
+        }
     }
     /* Commit the cadence only after all panel scans complete successfully. */
     RT_ASSERT(!frame_pending);
@@ -107,8 +134,10 @@ uint32_t epd_wave_table_get_frames(int temperature, EpdDrawMode mode)
 
 bool epd_wave_binary_target(void)
 {
-    return displayed && manual < 0 && !forced && count &&
-           modes[head] == EPD_DRAW_MODE_INPUT;
+    if (!(displayed && manual < 0 && !forced && count)) return false;
+    EpdDrawMode next = modes[head];
+    return next == EPD_DRAW_MODE_INPUT || next == EPD_DRAW_MODE_FAST ||
+           next == EPD_DRAW_MODE_A2;
 }
 
 bool epd_wave_quantize_input(uint8_t *pixels, size_t pixel_count)

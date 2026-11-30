@@ -18,6 +18,8 @@ typedef enum
     EPD_DRAW_MODE_FULL = 2,
     EPD_DRAW_MODE_PARTIAL = 3,
     EPD_DRAW_MODE_INPUT = 4,
+    EPD_DRAW_MODE_FAST = 5,
+    EPD_DRAW_MODE_A2 = 6,
 } EpdDrawMode;
 
 void epd_wave_table(void);//初始化wave table
@@ -64,6 +66,9 @@ int epd_wave_prepare_frame(bool changed);
 const uint8_t *epd_wave_gray_repaint_indices(void);
 /* Report the whole request, including recovery scans, exactly once. */
 void epd_wave_finish_frame(uint8_t *pixels, size_t pixel_count, bool success);
+/* Update panel ambient temperature estimate (Celsius) for waveform selection. */
+void epd_wave_set_temperature(int temp_c);
+int epd_wave_get_temperature(void);
 #endif
 
 #endif /* __EPD_WAVEFORM_H__ */

@@ -14,10 +14,28 @@
 #define GL16_FRAMES 44u
 #define GL16_WHITE_START 21u
 #define GL16_WHITE_END 39u
-#define GL16_ERASE_EXTRA 9u
+#define GL16_ERASE_EXTRA 10u
 #define GL29_FRAMES 29u
 #define GL29_WHITE_END (GL29_FRAMES - 2u)
 #define GL29_WHITE_SHIFT 6u
+/* Strictly zero-DC bipolar fast defaults (W->B net == -(B->W net)):
+ *   DU_FAST:  12B (+12) vs 2B+14W (-12) -> cycle net DC = 0
+ *   A2_ULTRA:  4B (+4)  vs 3B+7W  (-4)  -> cycle net DC = 0 */
+#define FAST_DU_B_DEFAULT 12u
+#define FAST_DU_W_DEFAULT 14u
+#define FAST_DU_PRE_DEFAULT 2u
+#define FAST_A2_B_DEFAULT 4u
+#define FAST_A2_W_DEFAULT 7u
+#define FAST_A2_PRE_DEFAULT 3u
+#define FAST_DRIVE_MIN 3u
+#define FAST_DRIVE_MAX 22u
+#define FAST_PRE_MAX 6u
+
+#if defined(__GNUC__) && !defined(__clang__)
+#define WAVE_HOT __attribute__((optimize("O2")))
+#else
+#define WAVE_HOT
+#endif
 
 typedef struct
 {
@@ -27,6 +45,16 @@ typedef struct
 
 static int ready;
 static int selected_mode = 3;
+static int wave_temp_c = 28;
+static uint8_t du_b_cfg = FAST_DU_B_DEFAULT;
+static uint8_t du_w_cfg = FAST_DU_W_DEFAULT;
+static uint8_t du_pre_cfg = FAST_DU_PRE_DEFAULT;
+static uint8_t a2_b_cfg = FAST_A2_B_DEFAULT;
+static uint8_t a2_w_cfg = FAST_A2_W_DEFAULT;
+static uint8_t a2_pre_cfg = FAST_A2_PRE_DEFAULT;
+static uint8_t active_fast_b, active_fast_w, active_fast_pre, active_fast_frames;
+static uint8_t fast_erase0_net;
+static bool gl_fast_bw_preshake = true;
 /* Prepared before HV; four two-bit drive codes share each cached byte. */
 static uint8_t text_luts[TEXT_MAX_FRAMES][256 / 4];
 static uint32_t text_frames;
@@ -38,6 +66,43 @@ static uint32_t fast_draw_hold[15] L2_RET_BSS_SECT(epd_gl16);
 static uint32_t fast_draw_dark[15] L2_RET_BSS_SECT(epd_gl16);
 L2_RET_BSS_SECT_END
 static bool fast_partial_ready, gray_repaint_ready, erase_ready, fast_erase_ready;
+
+static void update_fast_erase_bw(void)
+{
+    if (!fast_erase0_net) return;
+    unsigned net = fast_erase0_net;
+    if (gl_fast_bw_preshake)
+    {
+        unsigned white_count = (GL29_WHITE_END - 1u + net) / 2u;
+        fast_erase[0].white_start = (uint8_t)(GL29_WHITE_END - white_count);
+        fast_erase[0].start = (uint8_t)(fast_erase[0].white_start - (white_count - net));
+    }
+    else
+    {
+        /* Keep the exact same net -18 erase impulse for B->W without the 4B
+         * pre-shake so pure B/W GL16_FAST frames skip 9 leading HOLD phases. */
+        fast_erase[0].white_start = (uint8_t)(GL29_WHITE_END - net);
+        fast_erase[0].start = fast_erase[0].white_start;
+    }
+}
+
+static uint8_t scale_fast_drive(uint8_t base, int temp_c)
+{
+    /* Below 10 C electrophoretic viscosity is too high for ultra-short pulses. */
+    if (temp_c < 10) return 0u;
+    unsigned d = base;
+    if (temp_c < 18)
+    {
+        d = (base * 135u + 50u) / 100u;
+        if (d > FAST_DRIVE_MAX) d = FAST_DRIVE_MAX;
+    }
+    else if (temp_c >= 36)
+    {
+        d = (base * 85u + 50u) / 100u;
+        if (d < 4u) d = 4u;
+    }
+    return (uint8_t)d;
+}
 
 static unsigned gray_repaint_index(unsigned gray)
 {
@@ -149,6 +214,7 @@ static bool prepare_fast_erase(void)
             return false;
         fast_erase[gray].white_start = GL29_WHITE_END - white_count;
         fast_erase[gray].start = fast_erase[gray].white_start - (white_count - net);
+        if (gray == 0u) fast_erase0_net = (uint8_t)net;
 
         unsigned remaining = GL29_WHITE_SHIFT;
         uint32_t hold = 0, draw = 0;
@@ -170,6 +236,7 @@ static bool prepare_fast_erase(void)
         fast_draw_hold[gray] = hold;
         fast_draw_dark[gray] = draw;
     }
+    update_fast_erase_bw();
     return true;
 }
 
@@ -188,7 +255,9 @@ static void apply_erase(uint32_t *lut, uint32_t frame, unsigned end, const erase
 
 const uint8_t *epd_wave_gray_repaint_indices(void)
 {
-    return selected_mode == WAVE_MODE_PARTIAL && gray_repaint_ready ? gray_repaint : NULL;
+    bool calibrated_gl16 = wave_temp_c >= 24 && wave_temp_c < 38;
+    return selected_mode == WAVE_MODE_PARTIAL && gray_repaint_ready && calibrated_gl16 ?
+           gray_repaint : NULL;
 }
 
 static void text_lut_set(uint32_t frame, unsigned index, unsigned code)
@@ -265,6 +334,16 @@ void ref57_wave_init(void)
 {
     text_frames = 0;
     selected_mode = 3;
+    wave_temp_c = 28;
+    du_b_cfg = FAST_DU_B_DEFAULT;
+    du_w_cfg = FAST_DU_W_DEFAULT;
+    du_pre_cfg = FAST_DU_PRE_DEFAULT;
+    a2_b_cfg = FAST_A2_B_DEFAULT;
+    a2_w_cfg = FAST_A2_W_DEFAULT;
+    a2_pre_cfg = FAST_A2_PRE_DEFAULT;
+    active_fast_b = active_fast_w = active_fast_pre = active_fast_frames = 0;
+    fast_erase0_net = 0;
+    gl_fast_bw_preshake = true;
     ready = waveform_bin_reader_init(CUSTOM_EPD_WAVE_TABLE_SIZE) == 0;
     fast_partial_ready = ready && waveform_bin_reader_get_frames(28, (WAVE_TABLE_MODE_T)EPD_WAVE_GL16_FAST);
     gray_repaint_ready = ready && prepare_gray_repaint();
@@ -272,10 +351,123 @@ void ref57_wave_init(void)
     fast_erase_ready = fast_partial_ready && prepare_fast_erase();
 }
 
+void ref57_wave_set_temperature(int temp_c)
+{
+    if (temp_c < -20) temp_c = -20;
+    if (temp_c > 65) temp_c = 65;
+    wave_temp_c = temp_c;
+}
+
+int ref57_wave_get_temperature(void) { return wave_temp_c; }
+
+void ref57_wave_set_fast_profile(uint8_t du_b, uint8_t du_w, uint8_t du_pre,
+                                 uint8_t a2_b, uint8_t a2_w, uint8_t a2_pre,
+                                 bool bw_preshake)
+{
+    if (du_b >= FAST_DRIVE_MIN && du_b <= FAST_DRIVE_MAX) du_b_cfg = du_b;
+    if (du_w >= FAST_DRIVE_MIN && du_w <= FAST_DRIVE_MAX) du_w_cfg = du_w;
+    if (du_pre <= FAST_PRE_MAX) du_pre_cfg = du_pre;
+    if (a2_b >= FAST_DRIVE_MIN && a2_b <= FAST_DRIVE_MAX) a2_b_cfg = a2_b;
+    if (a2_w >= FAST_DRIVE_MIN && a2_w <= FAST_DRIVE_MAX) a2_w_cfg = a2_w;
+    if (a2_pre <= FAST_PRE_MAX) a2_pre_cfg = a2_pre;
+    gl_fast_bw_preshake = bw_preshake;
+    if (fast_erase_ready) update_fast_erase_bw();
+}
+
+void ref57_wave_get_fast_profile(uint8_t *du_b, uint8_t *du_w, uint8_t *du_pre,
+                                 uint8_t *a2_b, uint8_t *a2_w, uint8_t *a2_pre,
+                                 bool *bw_preshake)
+{
+    if (du_b) *du_b = du_b_cfg;
+    if (du_w) *du_w = du_w_cfg;
+    if (du_pre) *du_pre = du_pre_cfg;
+    if (a2_b) *a2_b = a2_b_cfg;
+    if (a2_w) *a2_w = a2_w_cfg;
+    if (a2_pre) *a2_pre = a2_pre_cfg;
+    if (bw_preshake) *bw_preshake = gl_fast_bw_preshake;
+}
+
+void ref57_wave_set_fast_params(uint8_t du_fast_drive, uint8_t a2_ultra_drive,
+                                bool bw_preshake)
+{
+    ref57_wave_set_fast_profile(du_fast_drive, du_fast_drive, 0u,
+                                a2_ultra_drive, a2_ultra_drive, 0u, bw_preshake);
+}
+
+void ref57_wave_get_fast_params(uint8_t *du_fast_drive, uint8_t *a2_ultra_drive,
+                                bool *bw_preshake)
+{
+    if (du_fast_drive) *du_fast_drive = du_w_cfg;
+    if (a2_ultra_drive) *a2_ultra_drive = a2_w_cfg;
+    if (bw_preshake) *bw_preshake = gl_fast_bw_preshake;
+}
+
+bool ref57_wave_mode_partial_diag_zero(int mode)
+{
+    return mode == 1 || mode == WAVE_MODE_PARTIAL || mode == EPD_WAVE_GL16_FAST ||
+           mode == EPD_WAVE_TEXT || mode == EPD_WAVE_DU_FAST || mode == EPD_WAVE_A2_ULTRA;
+}
+
+uint8_t ref57_wave_polish_half_phases(void)
+{
+    if (!ready) return 18u;
+    uint32_t fr = waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)0);
+    uint32_t raw[256];
+    unsigned nb = 0u, nw = 0u;
+    for (uint32_t f = 0; f < fr; ++f)
+    {
+        waveform_bin_reader_fill_lut(raw, f);
+        unsigned code = (raw[0xffu] >> 3) & 3u;
+        if (code == 1u) ++nb;
+        else if (code == 2u) ++nw;
+    }
+    if (selected_mode == 0 || selected_mode == 1 || selected_mode == 3 ||
+        selected_mode == EPD_WAVE_GL16_FAST || selected_mode == WAVE_MODE_PARTIAL)
+        (void)waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)selected_mode);
+    unsigned half = nb < nw ? nb : nw;
+    if (half < 6u) half = 18u;
+    if (half > 72u) half = 72u;
+    return (uint8_t)half;
+}
+
 int ref57_wave_prepare_mode(int mode)
 {
     selected_mode = -1;
+    active_fast_b = active_fast_w = active_fast_pre = active_fast_frames = 0;
     if (!ready) return -RT_ERROR;
+    if (mode == EPD_WAVE_DU_FAST || mode == EPD_WAVE_A2_ULTRA)
+    {
+        bool is_a2 = mode == EPD_WAVE_A2_ULTRA;
+        uint8_t sb = scale_fast_drive(is_a2 ? a2_b_cfg : du_b_cfg, wave_temp_c);
+        uint8_t sw = scale_fast_drive(is_a2 ? a2_w_cfg : du_w_cfg, wave_temp_c);
+        uint8_t sp = is_a2 ? a2_pre_cfg : du_pre_cfg;
+        if (sb && sw)
+        {
+            /* Maintain strict zero-DC (sb + sp == sw) across all temperature zones
+             * whenever bipolar pre-shake is enabled. */
+            if (sp > 0u && sw > sb)
+            {
+                unsigned need = (unsigned)(sw - sb);
+                if (need > FAST_PRE_MAX)
+                {
+                    sp = FAST_PRE_MAX;
+                    sw = (uint8_t)(sb + sp);
+                }
+                else sp = (uint8_t)need;
+            }
+            else if (wave_temp_c >= 36 && sp > 1u) --sp;
+            uint8_t total_drive = (uint8_t)(sp + sw);
+            if (sb > total_drive) total_drive = sb;
+            selected_mode = mode;
+            active_fast_b = sb;
+            active_fast_w = sw;
+            active_fast_pre = sp;
+            active_fast_frames = (uint8_t)(total_drive + 1u);
+            return 0;
+        }
+        /* Below 10 C fall back to the temperature-compensated vendor DU table. */
+        mode = 1;
+    }
     if (mode == EPD_WAVE_GL16_FAST && !fast_partial_ready) mode = WAVE_MODE_PARTIAL;
     if (mode != 0 && mode != 1 && mode != 3 &&
         mode != EPD_WAVE_GL16_FAST && mode != WAVE_MODE_PARTIAL && mode != EPD_WAVE_TEXT)
@@ -289,13 +481,54 @@ int ref57_wave_get_selected_mode(void) { return selected_mode; }
 uint32_t ref57_wave_get_frames(void)
 {
     if (!ready || selected_mode < 0) return 0;
+    if (selected_mode == EPD_WAVE_DU_FAST || selected_mode == EPD_WAVE_A2_ULTRA)
+        return active_fast_frames;
     if (selected_mode == EPD_WAVE_TEXT) return text_frames;
-    return waveform_bin_reader_get_frames(28, (WAVE_TABLE_MODE_T)selected_mode);
+    return waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)selected_mode);
 }
 
-void ref57_wave_fill_lut(uint32_t *lut, uint32_t frame_num)
+WAVE_HOT void ref57_wave_fill_lut(uint32_t *lut, uint32_t frame_num)
 {
     unsigned i;
+    if (selected_mode == EPD_WAVE_DU_FAST || selected_mode == EPD_WAVE_A2_ULTRA)
+    {
+        unsigned drive_b = active_fast_b;
+        unsigned drive_w = active_fast_w;
+        unsigned pre = active_fast_pre;
+        if (!active_fast_frames || frame_num + 1u >= active_fast_frames)
+        {
+            for (i = 0; i < 256u; ++i) lut[i] = 0xff000000u;
+            return;
+        }
+        for (i = 0; i < 256u; ++i)
+        {
+            unsigned old = i >> 4, next = i & 15u;
+            uint32_t code = 0u;
+            if (old != next)
+            {
+                if (next < 8u)
+                {
+                    unsigned dur = (old * drive_b + 7u) / 15u;
+                    if (!dur) dur = 1u;
+                    if (frame_num < dur) code = 1u;
+                }
+                else
+                {
+                    unsigned w_dur = ((15u - old) * drive_w + 7u) / 15u;
+                    if (!w_dur) w_dur = 1u;
+                    if (pre && old < 4u)
+                    {
+                        if (frame_num < pre) code = 1u;
+                        else if (frame_num < pre + w_dur) code = 2u;
+                    }
+                    else if (frame_num < w_dur)
+                        code = 2u;
+                }
+            }
+            lut[i] = 0xff000000u | code;
+        }
+        return;
+    }
     if (selected_mode == EPD_WAVE_TEXT)
     {
         if (frame_num >= text_frames)
@@ -315,15 +548,19 @@ void ref57_wave_fill_lut(uint32_t *lut, uint32_t frame_num)
         return;
     }
     waveform_bin_reader_fill_lut(lut, frame_num);
+    bool calibrated_gl16 = wave_temp_c >= 24 && wave_temp_c < 38;
+    bool calibrated_gl29 = wave_temp_c >= 21 && wave_temp_c < 38;
     const uint8_t *indices = epd_wave_gray_repaint_indices();
     if (indices)
     {
         for (unsigned gray = 0; gray < 15; ++gray)
             lut[gray_repaint_index(gray)] = lut[gray * 17u];
     }
-    if (selected_mode == WAVE_MODE_PARTIAL && erase_ready)
+    if ((selected_mode == WAVE_MODE_PARTIAL || selected_mode == WAVE_MODE_FULL) &&
+        erase_ready && calibrated_gl16)
         apply_erase(lut, frame_num, GL16_WHITE_END, erase);
-    else if (selected_mode == EPD_WAVE_GL16_FAST && fast_erase_ready && frame_num < GL29_WHITE_END)
+    else if (selected_mode == EPD_WAVE_GL16_FAST && fast_erase_ready &&
+             calibrated_gl29 && frame_num < GL29_WHITE_END)
     {
         apply_erase(lut, frame_num, GL29_WHITE_END, fast_erase);
         uint32_t bit = 1u << frame_num;
