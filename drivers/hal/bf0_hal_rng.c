@@ -26,7 +26,7 @@
 /** @defgroup RNG_Private_Constants RNG_Private_Constants
   * @{
   */
-#define RNG_TIMEOUT_VALUE     2
+#define RNG_TIMEOUT_VALUE     50
 /**
   * @}
   */
@@ -470,6 +470,11 @@ HAL_StatusTypeDef HAL_RNG_Generate(RNG_HandleTypeDef *hrng, uint32_t *value32bit
         {
             if ((HAL_GetTick() - tickstart) > RNG_TIMEOUT_VALUE)
             {
+                /* Re-check flag once in case this thread was preempted after hardware completed */
+                if (__HAL_RNG_GET_FLAG(hrng, is_seed ? RNG_FLAG_SEED_VALID : RNG_FLAG_RAND_VALID) != RESET)
+                {
+                    break;
+                }
                 hrng->State = HAL_RNG_STATE_ERROR;
 
                 /* Process Unlocked */

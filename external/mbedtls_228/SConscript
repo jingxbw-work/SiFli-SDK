@@ -194,7 +194,7 @@ else:
 
 math = []
 if rtconfig.CROSS_TOOL == 'gcc' and GetDepend(['SOC_SF32LB57X', 'BF0_HCPU', 'OPT_LEVEL_SIZE']):
-    math_files = {'bignum.c', 'ecp.c', 'ecp_curves.c', 'ecdsa.c', 'ecdh.c'}
+    math_files = {'bignum.c', 'ecp.c', 'ecp_curves.c', 'ecdsa.c', 'ecdh.c', 'gcm.c'}
     math = [source for source in src if source.name in math_files]
     src = [source for source in src if source.name not in math_files]
 

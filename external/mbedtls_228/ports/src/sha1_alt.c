@@ -1,182 +1,234 @@
 /*
- *  FIPS-180-1 compliant SHA-1 implementation
- *
- *  Copyright (C) 2006-2015, ARM Limited, All Rights Reserved
- *  SPDX-License-Identifier: Apache-2.0
- *
- *  Licensed under the Apache License, Version 2.0 (the "License"); you may
- *  not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *  http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
- *  WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
- *  This file is part of mbed TLS (https://tls.mbed.org)
+ * SPDX-License-Identifier: Apache-2.0
+ * SF32LB57X Hardware HASH_ACC SHA-1 implementation for mbedTLS
  */
-/*
- *  The SHA-1 standard was published by NIST in 1993.
- *
- *  http://www.itl.nist.gov/fipspubs/fip180-1.htm
- */
-
 #if !defined(MBEDTLS_CONFIG_FILE)
 #include "mbedtls/config.h"
 #else
 #include MBEDTLS_CONFIG_FILE
 #endif
 
-#if defined(MBEDTLS_SHA1_C)
+#if defined(MBEDTLS_SHA1_C) && defined(MBEDTLS_SHA1_ALT)
 
-#include "sha1_alt.h"
+#include "mbedtls/sha1.h"
+#include "mbedtls/platform_util.h"
+
 #include <string.h>
 #include <rtthread.h>
-#include <rtdevice.h>
-#include <stdio.h>
+#include "bf0_hal.h"
+#include "drv_aes.h"
 
-#define DBG_SECTION_NAME "SHA1_ALT"
-#define DBG_LEVEL DBG_INFO
-#include <rtdbg.h>
+static uint8_t s_sha1_bounce[512] __attribute__((aligned(32)));
 
-#if defined(MBEDTLS_SHA1_ALT)
-
-void mbedtls_sha1_init(mbedtls_sha1_context *ctx)
+static inline int sha1_addr_dma_direct(const uint8_t *p)
 {
-    if (ctx)
+    uint32_t addr = (uint32_t)(uintptr_t)p;
+    if ((addr & 3U) != 0U)
+        return 0;
+    if (HPSYS_RAM_IN_ITCM(addr))
+        return 0;
+    if (!HCPU_IS_SRAM_ADDR(addr) && !IS_DCACHED_RAM(addr))
+        return 0;
+    return 1;
+}
+
+static int sha1_hw_compress(mbedtls_sha1_context *ctx, const uint8_t *data, size_t nblocks)
+{
+    HAL_StatusTypeDef st = HAL_OK;
+
+    if (nblocks == 0)
+        return 0;
+
+    drv_aes_lock();
+
+    if (sha1_addr_dma_direct(data))
     {
-        *ctx = rt_hwcrypto_hash_create(rt_hwcrypto_dev_default(), HWCRYPTO_TYPE_SHA1);
-        LOG_D("sha1 init ctx[%08x]", *ctx);
+        size_t bytes = nblocks * 64U;
+        if (HAL_HASH_init(ctx->has_state ? ctx->state : NULL, HASH_ALGO_SHA1, 0) != 0)
+        {
+            drv_aes_unlock();
+            return MBEDTLS_ERR_SHA1_HW_ACCEL_FAILED;
+        }
+        st = HAL_HASH_run((uint8_t *)data, (int)bytes, 0);
+        if (st == HAL_OK)
+        {
+            HAL_HASH_result((uint8_t *)ctx->state);
+            ctx->has_state = 1;
+        }
     }
     else
     {
-        LOG_E("sha1 init. but ctx is null");
+        size_t rem_blocks = nblocks;
+        const uint8_t *src = data;
+        while (rem_blocks > 0 && st == HAL_OK)
+        {
+            size_t chunk_blocks = rem_blocks > (sizeof(s_sha1_bounce) / 64U)
+                                      ? (sizeof(s_sha1_bounce) / 64U)
+                                      : rem_blocks;
+            size_t chunk_bytes = chunk_blocks * 64U;
+            memcpy(s_sha1_bounce, src, chunk_bytes);
+            if (HAL_HASH_init(ctx->has_state ? ctx->state : NULL, HASH_ALGO_SHA1, 0) != 0)
+            {
+                st = HAL_ERROR;
+                break;
+            }
+            st = HAL_HASH_run(s_sha1_bounce, (int)chunk_bytes, 0);
+            if (st == HAL_OK)
+            {
+                HAL_HASH_result((uint8_t *)ctx->state);
+                ctx->has_state = 1;
+            }
+            src += chunk_bytes;
+            rem_blocks -= chunk_blocks;
+        }
     }
+
+    drv_aes_unlock();
+    return (st == HAL_OK) ? 0 : MBEDTLS_ERR_SHA1_HW_ACCEL_FAILED;
+}
+
+void mbedtls_sha1_init(mbedtls_sha1_context *ctx)
+{
+    if (!ctx)
+        return;
+    memset(ctx, 0, sizeof(*ctx));
 }
 
 void mbedtls_sha1_free(mbedtls_sha1_context *ctx)
 {
-    if (ctx)
-    {
-        LOG_D("sha1 free ctx[%08x]", *ctx);
-        rt_hwcrypto_hash_destroy(*ctx);
-    }
-    else
-    {
-        LOG_E("sha1 free. but ctx is null");
-    }
+    if (!ctx)
+        return;
+    mbedtls_platform_zeroize(ctx, sizeof(*ctx));
 }
 
-void mbedtls_sha1_clone(mbedtls_sha1_context *dst,
-                        const mbedtls_sha1_context *src)
+void mbedtls_sha1_clone(mbedtls_sha1_context *dst, const mbedtls_sha1_context *src)
 {
-    if (dst && src)
-    {
-        LOG_D("sha1 clone des[%08x] src[%08x]", *dst, *src);
-        rt_hwcrypto_hash_cpy(*dst, *src);
-    }
-    else
-    {
-        LOG_E("sha1 clone. but dst or src is null");
-    }
+    if (!dst || !src)
+        return;
+    *dst = *src;
 }
 
-/*
- * SHA-1 context setup
- */
 int mbedtls_sha1_starts_ret(mbedtls_sha1_context *ctx)
 {
-    if (ctx)
-    {
-        LOG_D("sha1 starts ctx[%08x]", *ctx);
-        rt_hwcrypto_hash_reset(*ctx);
-    }
-    else
-    {
-        LOG_E("sha1 starts. but ctx is null");
-    }
-    return (0);
+    if (!ctx)
+        return MBEDTLS_ERR_SHA1_BAD_INPUT_DATA;
+    memset(ctx, 0, sizeof(*ctx));
+    return 0;
 }
 
 #if !defined(MBEDTLS_DEPRECATED_REMOVED)
 void mbedtls_sha1_starts(mbedtls_sha1_context *ctx)
 {
-    mbedtls_sha1_starts_ret(ctx);
+    (void)mbedtls_sha1_starts_ret(ctx);
 }
 #endif
 
-
-#if !defined(MBEDTLS_SHA1_PROCESS_ALT)
-int mbedtls_internal_sha1_process(mbedtls_sha1_context *ctx,
-                                  const unsigned char data[64])
+int mbedtls_internal_sha1_process(mbedtls_sha1_context *ctx, const unsigned char data[64])
 {
-    return mbedtls_sha1_update_ret(ctx, data, 64);
+    if (!ctx || !data)
+        return MBEDTLS_ERR_SHA1_BAD_INPUT_DATA;
+    return sha1_hw_compress(ctx, data, 1);
 }
 
 #if !defined(MBEDTLS_DEPRECATED_REMOVED)
-void mbedtls_sha1_process(mbedtls_sha1_context *ctx,
-                          const unsigned char data[64])
+void mbedtls_sha1_process(mbedtls_sha1_context *ctx, const unsigned char data[64])
 {
-    mbedtls_internal_sha1_process(ctx, data);
+    (void)mbedtls_internal_sha1_process(ctx, data);
 }
 #endif
-#endif /* !MBEDTLS_SHA1_PROCESS_ALT */
 
-/*
- * SHA-1 process buffer
- */
 int mbedtls_sha1_update_ret(mbedtls_sha1_context *ctx, const unsigned char *input, size_t ilen)
 {
-    if (ctx)
-    {
-        LOG_D("sha1 update ctx[%08x] len:%d in:%08x", *ctx, ilen, input);
-        rt_hwcrypto_hash_update(*ctx, input, ilen);
-    }
-    else
-    {
-        LOG_E("sha1 update. but ctx is null");
-    }
+    int ret;
 
-    return (0);
-}
+    if (!ctx)
+        return MBEDTLS_ERR_SHA1_BAD_INPUT_DATA;
+    if (ilen == 0)
+        return 0;
+    if (!input)
+        return MBEDTLS_ERR_SHA1_BAD_INPUT_DATA;
 
-#if !defined(MBEDTLS_DEPRECATED_REMOVED)
-void mbedtls_sha1_update(mbedtls_sha1_context *ctx,
-                         const unsigned char *input,
-                         size_t ilen)
-{
-    mbedtls_sha1_update_ret(ctx, input, ilen);
-}
-#endif
+    ctx->total_bytes += (uint64_t)ilen;
 
-/*
- * SHA-1 final digest
- */
-int mbedtls_sha1_finish_ret(mbedtls_sha1_context *ctx, unsigned char output[20])
-{
-    if (ctx)
+    if (ctx->buffered > 0)
     {
-        LOG_D("sha1 finish ctx[%08x] out:%08x", *ctx, output);
-        rt_hwcrypto_hash_finish(*ctx, output, 20);
-    }
-    else
-    {
-        LOG_E("sha1 finish. but ctx is null");
+        size_t fill = 64U - ctx->buffered;
+        if (ilen < fill)
+        {
+            memcpy(ctx->buffer + ctx->buffered, input, ilen);
+            ctx->buffered = (uint8_t)(ctx->buffered + ilen);
+            return 0;
+        }
+        memcpy(ctx->buffer + ctx->buffered, input, fill);
+        ret = sha1_hw_compress(ctx, ctx->buffer, 1);
+        if (ret != 0)
+            return ret;
+        input += fill;
+        ilen -= fill;
+        ctx->buffered = 0;
     }
 
+    size_t nblocks = ilen >> 6;
+    if (nblocks > 0)
+    {
+        ret = sha1_hw_compress(ctx, input, nblocks);
+        if (ret != 0)
+            return ret;
+        size_t consumed = nblocks << 6;
+        input += consumed;
+        ilen -= consumed;
+    }
+
+    if (ilen > 0)
+    {
+        memcpy(ctx->buffer, input, ilen);
+        ctx->buffered = (uint8_t)ilen;
+    }
     return 0;
 }
 
 #if !defined(MBEDTLS_DEPRECATED_REMOVED)
-void mbedtls_sha1_finish(mbedtls_sha1_context *ctx,
-                         unsigned char output[20])
+void mbedtls_sha1_update(mbedtls_sha1_context *ctx, const unsigned char *input, size_t ilen)
 {
-    mbedtls_sha1_finish_ret(ctx, output);
+    (void)mbedtls_sha1_update_ret(ctx, input, ilen);
 }
 #endif
 
-#endif /* MBEDTLS_SHA1_ALT */
-#endif /* MBEDTLS_SHA1_C */
+int mbedtls_sha1_finish_ret(mbedtls_sha1_context *ctx, unsigned char output[20])
+{
+    uint8_t pad[128];
+    size_t pad_blocks;
+    uint64_t total_bits;
+    int ret;
+
+    if (!ctx || !output)
+        return MBEDTLS_ERR_SHA1_BAD_INPUT_DATA;
+
+    memset(pad, 0, sizeof(pad));
+    if (ctx->buffered > 0)
+        memcpy(pad, ctx->buffer, ctx->buffered);
+    pad[ctx->buffered] = 0x80U;
+
+    pad_blocks = (ctx->buffered < 56U) ? 1U : 2U;
+    total_bits = ctx->total_bytes << 3;
+    size_t len_off = pad_blocks * 64U - 8U;
+    for (int i = 0; i < 8; i++)
+        pad[len_off + (size_t)i] = (uint8_t)(total_bits >> (56 - i * 8));
+
+    ret = sha1_hw_compress(ctx, pad, pad_blocks);
+    mbedtls_platform_zeroize(pad, sizeof(pad));
+    if (ret != 0)
+        return ret;
+
+    memcpy(output, ctx->state, 20U);
+    return 0;
+}
+
+#if !defined(MBEDTLS_DEPRECATED_REMOVED)
+void mbedtls_sha1_finish(mbedtls_sha1_context *ctx, unsigned char output[20])
+{
+    (void)mbedtls_sha1_finish_ret(ctx, output);
+}
+#endif
+
+#endif /* MBEDTLS_SHA1_C && MBEDTLS_SHA1_ALT */
