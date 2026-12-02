@@ -1,19 +1,24 @@
 /*
- * Copyright (C) 2018-2026 AICSemi Ltd.
- *
- * SPDX-License-Identifier: Apache-2.0
- */
-
-/*
  * AIC module-level logging interface.
  * Provides DBG_MODULE_SEVERITY macros with compile-time + runtime filtering.
  *
- * Compile-time gates (preprocessor #if — format strings eliminated when disabled):
- *   CONFIG_LOG_LEVEL   = 1..5  minimum severity (default 5=VRB all)
- *   CONFIG_LOG_MODULES  = bitmask of enabled modules (default 0xFFFFFFFF all)
+ * ── 裁剪定义 (compile-time trim; 经 -D/构建配置显式传入, 头文件 #ifndef 兜底) ──
+ * 默认全开, 需要裁剪时才显式定义:
+ *   CONFIG_LOG_LEVEL    最低编译级别 1..5 (兜底默认 5=VRB: 全级别参与编译);
+ *                       需裁剪时显式降低, 如 -DCONFIG_LOG_LEVEL=3 仅保留 CRT/ERR/WRN。
+ *   CONFIG_LOG_MODULES  模块位掩码 (兜底默认 (0xFFFFFFFF & ~AIC_MOD_RTOSNET):
+ *                       全模块参与编译, 仅 RTOSNET 默认关闭)。
+ *                       注意掩码为整体替换而非在默认值上置位:
+ *                       裁剪模块时传更小的掩码; 打开 RTOSNET 需传全量掩码,
+ *                       如 -DCONFIG_LOG_MODULES=0xFFFFFFFF (勿只传 AIC_MOD_RTOSNET,
+ *                       否则其余模块日志全部编译期裁空)。
  *
- * Runtime gate:
- *   platform_test_module_severity()  per-module+per-severity filter
+ * ── 运行期 mask (runtime filter; platform/hal/plat_port.c 的 dbg_env) ──
+ *   filter_module       运行期模块位图 (默认 DBG_MOD_ALL 全开;
+ *                       编译期已裁掉的模块无法经运行期恢复)。
+ *   filter_severity     运行期级别上限 (默认 DBG_SEV_IDX_INF:
+ *                       VRB 宏已编译但运行期被挡, 需要 VRB 日志时
+ *                       平台侧放开为 DBG_SEV_IDX_VRB)。
  *
  * Output gate:
  *   AIC_LOG_DEBUG_ON  final printf dispatch
@@ -60,16 +65,17 @@ extern "C" {
 #define AIC_MOD_WPA     (1 << 12)
 #define AIC_MOD_NIM     (1 << 13)
 #define AIC_MOD_BT      (1 << 14)
+#define AIC_MOD_RTOSNET (1 << 15)   /* RTOS socket 适配层, 默认关闭 */
 
 #ifndef CONFIG_LOG_MODULES
-#define CONFIG_LOG_MODULES  0xFFFFFFFF
+/* RTOSNET 默认关闭: 其余模块保持全开 */
+#define CONFIG_LOG_MODULES  (0xFFFFFFFF & ~AIC_MOD_RTOSNET)
 #endif
 
 /* ================================================================
  * Module index enum
  * ================================================================ */
-enum dbg_mod_tag
-{
+enum dbg_mod_tag {
     DBG_MOD_IDX_CMN = 0,
     DBG_MOD_IDX_OSAL,
     DBG_MOD_IDX_NETAL,
@@ -85,18 +91,21 @@ enum dbg_mod_tag
     DBG_MOD_IDX_WPA,
     DBG_MOD_IDX_NIM,
     DBG_MOD_IDX_BT,
+    DBG_MOD_IDX_RTOSNET,
     DBG_MOD_IDX_MAX,
 };
 
 #define DBG_MOD_MIN     0x80
 #define DBG_MOD_MAX     (DBG_MOD_MIN + DBG_MOD_IDX_MAX)
 #define DBG_MOD_ALL     0xFFFFFFFF
+/* 运行期模块默认掩码: 与裁剪定义兜底同口径 (全开去 RTOSNET);
+ * 编译期 -D 打开 RTOSNET 后, 运行期需同步放开该位 */
+#define DBG_MOD_DEFAULT (DBG_MOD_ALL & ~AIC_MOD_RTOSNET)
 
 /* ================================================================
  * Severity index enum
  * ================================================================ */
-enum dbg_sev_tag
-{
+enum dbg_sev_tag {
     DBG_SEV_IDX_NONE = 0,
     DBG_SEV_IDX_CRT  = 1,
     DBG_SEV_IDX_ERR  = 2,
@@ -113,8 +122,7 @@ enum dbg_sev_tag
 /* ================================================================
  * Debug environment (runtime filter state)
  * ================================================================ */
-struct debug_env_tag
-{
+struct debug_env_tag {
     uint32_t    filter_module;
     uint32_t    filter_severity;
 };
@@ -589,7 +597,7 @@ do {                                                                        \
 #define DBG_NIM_VRB(fmt, ...)
 #endif
 
-/* ---- BT (BT driver / HCI transport: host/driver/drv_bt, platform/bt) ---- */
+/* ---- BT (BT 驱动 / HCI 传输: host/driver/drv_bt, platform/bt) ---- */
 #if (CONFIG_LOG_LEVEL >= AIC_SEV_CRT) && (CONFIG_LOG_MODULES & AIC_MOD_BT)
 #define DBG_BT_CRT(fmt, ...)     __DBG_MOD_SEV_TEMPLATE(BT, CRT, fmt, ## __VA_ARGS__)
 #else
@@ -618,6 +626,40 @@ do {                                                                        \
 #define DBG_BT_VRB(fmt, ...)     __DBG_MOD_SEV_TEMPLATE(BT, VRB, fmt, ## __VA_ARGS__)
 #else
 #define DBG_BT_VRB(fmt, ...)
+#endif
+
+/* ---- RTOSNET (RTOS socket 适配层: host/driver/layer_common/src/aic_sock.c) ----
+ * 裁剪定义默认关闭 (CONFIG_LOG_MODULES 兜底默认不含该位)。
+ * 排查 socket 适配问题时经 -D 传全量掩码打开 (掩码整体替换, 勿只传本位):
+ *   -DCONFIG_LOG_MODULES=0xFFFFFFFF   → 全模块 + RTOSNET */
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_CRT) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_CRT(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, CRT, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_CRT(fmt, ...)
+#endif
+
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_ERR) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_ERR(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, ERR, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_ERR(fmt, ...)
+#endif
+
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_WRN) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_WRN(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, WRN, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_WRN(fmt, ...)
+#endif
+
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_INF) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_INF(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, INF, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_INF(fmt, ...)
+#endif
+
+#if (CONFIG_LOG_LEVEL >= AIC_SEV_VRB) && (CONFIG_LOG_MODULES & AIC_MOD_RTOSNET)
+#define DBG_RTOSNET_VRB(fmt, ...) __DBG_MOD_SEV_TEMPLATE(RTOSNET, VRB, fmt, ## __VA_ARGS__)
+#else
+#define DBG_RTOSNET_VRB(fmt, ...)
 #endif
 
 /* ================================================================

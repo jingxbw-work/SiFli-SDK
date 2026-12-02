@@ -1,57 +1,53 @@
-/*
- * Copyright (C) 2018-2026 AICSemi Ltd.
- *
- * SPDX-License-Identifier: Apache-2.0
- */
-
 #ifndef _AIC_CFG_H_
 #define _AIC_CFG_H_
 
 /* ============================================================================
- * AIC8800 unified configuration header — shared by Host and Platform layers
+ * AIC8800 统一配置头文件 — Host 与 Platform 层共用
  *
- * Usage:
- *   1. Feature trimming: uncomment the AIC_DISABLE_* macros below to disable them
- *   2. Other macros: driver defaults, usually no need to modify
- *   3. Source trimming: use together with the Make switches in aic_cfg.mk
+ * 用法:
+ *   1. 功能裁剪: 取消下方 AIC_DISABLE_* 宏的注释即可禁用对应功能
+ *   2. 其他宏: 均为驱动默认配置，通常无需修改
+ *   3. 源文件裁剪: 配合 aic_cfg.mk 中的 Make 开关一同使用
  *
- * Note: AP and STA are basic features and cannot be trimmed
+ * 注意: AP 与 STA 为基础功能，不可裁剪
  * ============================================================================
  */
 
 /* ============================================================================
- * Feature trimming — RTOS space-constrained scenarios
- * Controlled in aic_cfg.mk via AIC_FEATURE_P2P / AIC_FEATURE_BT,
- * the Makefile maps them to -D compile macros passed in here
+ * 功能裁剪 — RTOS 空间敏感场景
+ * 在 aic_cfg.mk 中通过 AIC_FEATURE_P2P / AIC_FEATURE_BT 控制，
+ * Makefile 自动映射为 -D 编译宏传入此处
  * ============================================================================ */
 
 
 /* ============================================================================
- * Chip model
+ * 芯片型号
  *
- * Controlled by aic_cfg.mk via -D flags; the value here is only the fallback default.
- * AIC_CHIP_MODEL is set in aic_cfg.mk: D80 / D80N / D80N_U02C / DW / DC / DL (DC variant)
+ * 由 aic_cfg.mk 通过 -D 标志控制，此处仅作为默认值兖底。
+ * AIC_CHIP_MODEL 在 aic_cfg.mk 中设置：D80 / D80N / D80N_U02C / DW / DC / DL(DC变体)
  * ============================================================================ */
 #ifndef CONFIG_AIC8800D80
-    #ifndef CONFIG_AIC8800DW
-        #ifndef CONFIG_AIC8800DC
-            #ifndef CONFIG_AIC8800D80N
-                #ifndef CONFIG_AIC8800D80X2
-                    // if not specified by the Makefile, enable D80 by default
-                    #define CONFIG_AIC8800D80
-                #endif
-            #endif
-        #endif
-    #endif
+#ifndef CONFIG_AIC8800DW
+#ifndef CONFIG_AIC8800DC
+#ifndef CONFIG_AIC8800D80N
+#ifndef CONFIG_AIC8800D80X2
+#ifndef CONFIG_AIC8800DLN
+// 若 Makefile 未指定，默认启用 D80
+#define CONFIG_AIC8800D80
+#endif
+#endif
+#endif
+#endif
+#endif
 #endif
 
 
 /* ============================================================================
- * Hardware configuration
+ * 硬件配置
  * ============================================================================ */
-// USE_5G is only supported by CONFIG_AIC8800D80 / CONFIG_AIC8800D80N / CONFIG_AIC8800D80X2, set by aic_cfg.mk via -DUSE_5G
+// USE_5G 仅 CONFIG_AIC8800D80 / CONFIG_AIC8800D80N / CONFIG_AIC8800D80X2 芯片支持，由 aic_cfg.mk 通过 -DUSE_5G 控制
 #if (defined(CONFIG_AIC8800D80) || defined(CONFIG_AIC8800D80N) || defined(CONFIG_AIC8800D80X2)) && !defined(USE_5G)
-    #define USE_5G
+#define USE_5G
 #endif
 /* ---- Bus type selection (Plan B) --------------------------------------- *
  * AIC_BUS_TYPE selects the active transport bus:
@@ -61,101 +57,108 @@
  * When USB is selected, do NOT auto-define CONFIG_SDIO_SUPPORT.
  */
 #if !defined(CONFIG_SDIO_SUPPORT) && !defined(CONFIG_USB_SUPPORT)
-    #if defined(AIC_BUS_USB)
-        #define CONFIG_USB_SUPPORT
-        #ifndef CONFIG_AICWF_BUS_USB
-            #define CONFIG_AICWF_BUS_USB
-        #endif
-    #else
-        #define CONFIG_SDIO_SUPPORT
+  #if defined(AIC_BUS_USB)
+    #define CONFIG_USB_SUPPORT
+    #ifndef CONFIG_AICWF_BUS_USB
+    #define CONFIG_AICWF_BUS_USB
     #endif
+  #else
+    #define CONFIG_SDIO_SUPPORT
+  #endif
 #endif
 #ifndef CONFIG_PMIC_SETTING
-    #define CONFIG_PMIC_SETTING
+#define CONFIG_PMIC_SETTING
 #endif
 #ifndef CONFIG_LOAD_USERCONFIG
-    #define CONFIG_LOAD_USERCONFIG
+#define CONFIG_LOAD_USERCONFIG
 #endif
 #ifndef CONFIG_DPD
-    #define CONFIG_DPD
+#define CONFIG_DPD
 #endif
 #ifndef CONFIG_FORCE_DPD_CALIB
-    #define CONFIG_FORCE_DPD_CALIB
+#define CONFIG_FORCE_DPD_CALIB
 #endif
-/* SDIO pwrctrl compile macros are enabled by default in SDIO mode only:
- * CONFIG_SDIO_BUS_PWRCTRL must not be defined in USB mode, otherwise
- * 1) the USB part of hal_co.c uses #ifndef CONFIG_SDIO_BUS_PWRCTRL to decide
- *    whether g_aic_pwrctl_enable is defined, and would skip it once defined;
- * 2) the call sites in fhost_tx/fhost_rx/wifi_api are gated by that macro,
- *    so a USB build would wrongly enable the SDIO pwrctl call path */
+/* SDIO pwrctrl 编译宏仅在 SDIO 模式下默认开启:
+ * USB 模式不得定义 CONFIG_SDIO_BUS_PWRCTRL, 否则
+ * 1) hal_co.c USB 段以 #ifndef CONFIG_SDIO_BUS_PWRCTRL 决定
+ *    g_aic_pwrctl_enable 是否定义, 会因宏被定义而跳过定义;
+ * 2) fhost_tx/fhost_rx/wifi_api 的调用点以该宏门控,
+ *    USB 构建会错误激活 SDIO pwrctl 调用路径 */
 #if !defined(CONFIG_USB_SUPPORT)
-    #ifndef CONFIG_SDIO_BUS_PWRCTRL
-        #define CONFIG_SDIO_BUS_PWRCTRL
-    #endif
-    #ifndef CONFIG_SDIO_BUS_PWRCTRL_DYN
-        #define CONFIG_SDIO_BUS_PWRCTRL_DYN
-    #endif
+#ifndef CONFIG_SDIO_BUS_PWRCTRL
+#define CONFIG_SDIO_BUS_PWRCTRL
+#endif
+#ifndef CONFIG_SDIO_BUS_PWRCTRL_DYN
+#define CONFIG_SDIO_BUS_PWRCTRL_DYN
+#endif
 #endif /* !CONFIG_USB_SUPPORT */
 
 
 /* ============================================================================
- * Firmware loading
+ * 固件加载
  *
  * CONFIG_LOAD_FW:
- *   0 = filemode   load from file system
- *   1 = flashmode  load from Flash
- *   2 = innermode  embedded firmware array
+ *   0 = filemode   从文件系统加载
+ *   1 = flashmode  从 Flash 加载
+ *   2 = innermode  内嵌固件数组
  *
- * Note: CONFIG_LOAD_FW is a platform-layer firmware source decision, passed by
- * platform_config.mk via -DCONFIG_LOAD_FW=n; the host layer does not depend on
- * it and provides no default here.
+ * 注意: CONFIG_LOAD_FW 属于 platform 层固件来源决策，由 platform_config.mk
+ * 通过 -DCONFIG_LOAD_FW=n 传入；host 层不依赖、也不在此提供默认值。
  * ============================================================================ */
 #ifndef CONFIG_DOWNLOAD_FW
-    #define CONFIG_DOWNLOAD_FW
+#define CONFIG_DOWNLOAD_FW
 #endif
 
 
 /* ============================================================================
- * Protocol stack / software configuration
+ * 协议栈 / 软件配置
  * ============================================================================ */
 #ifndef CONFIG_RWNX_FULLMAC
-    #define CONFIG_RWNX_FULLMAC
+#define CONFIG_RWNX_FULLMAC
 #endif
-#ifndef CONFIG_LWIP
-    #define CONFIG_LWIP
+/* Zephyr 原生网络栈路线（CONFIG_AIC8800_NET_STACK_ZEPHYR）
+ * 下 platform 层用 net_if/net_pkt 而非 lwIP：zephyr/CMakeLists.txt 传入
+ * -DAIC8800_ZEPHYR_NATIVE_STACK，此处据此 **不** 自动定义 CONFIG_LWIP：
+ * netif_port.h 据此走 `typedef int err_t` 兜底（lwIP 头缺席时 err_t 不悬空），
+ * 并在语义上保证 lwIP 假设不渗入 Zephyr 路线参编文件（netif_port.c 的 lwIP
+ * 实现由 zephyr/CMakeLists.txt 双栈二选一排除，不靠本宏）。host 预编译库
+ * 不受影响（已固化；且 CONFIG_LWIP 不改任何共享结构/契约签名，ABI 一致）。
+ * lwIP 路线（默认，未定义该宏）行为完全不变。 */
+#if !defined(CONFIG_LWIP) && !defined(AIC8800_ZEPHYR_NATIVE_STACK)
+#define CONFIG_LWIP
 #endif
 #ifndef CONFIG_REORD_FORWARD_LIST
-    #define CONFIG_REORD_FORWARD_LIST
+#define CONFIG_REORD_FORWARD_LIST
 #endif
 #ifndef CONFIG_MBEDTLS
-    #define CONFIG_MBEDTLS
+#define CONFIG_MBEDTLS
 #endif
 #ifndef CONFIG_MBEDTLS_V3
-    #define CONFIG_MBEDTLS_V3
+#define CONFIG_MBEDTLS_V3
 #endif
 #ifndef CONFIG_DRIVER_EDCA
-    #define CONFIG_DRIVER_EDCA
+#define CONFIG_DRIVER_EDCA
 #endif
 #ifndef CONFIG_SOCK_SENDTO
-    #define CONFIG_SOCK_SENDTO
+#define CONFIG_SOCK_SENDTO
 #endif
 #ifndef CONFIG_SOCK_RTOS_AL
-    #define CONFIG_SOCK_RTOS_AL
+#define CONFIG_SOCK_RTOS_AL
 #endif
 #ifndef CONFIG_RTOS_RESLIST
-    #define CONFIG_RTOS_RESLIST
+#define CONFIG_RTOS_RESLIST
 #endif
 #ifndef SDIO_FC_NARB
-    #define SDIO_FC_NARB
+#define SDIO_FC_NARB
 #endif
 //#define CONFIG_FILTER_TCP_ACK
 
 
 /* ============================================================================
- * Debug
+ * 调试
  * ============================================================================ */
 #ifndef AIC_LOG_DEBUG_ON
-    #define AIC_LOG_DEBUG_ON
+#define AIC_LOG_DEBUG_ON
 #endif
 
 /* Compile-time minimum log severity (default: all levels).
@@ -168,59 +171,59 @@
  * Lop off unused modules in CFLAGS:
  *   -DCONFIG_LOG_MODULES=0x00000C00   → FHOST+FMAC only (bits 10,11) */
 #ifndef CONFIG_DRIVER_ORM
-    #define CONFIG_DRIVER_ORM
+#define CONFIG_DRIVER_ORM
 #endif
 #ifndef CONFIG_RTOS_TRACE
-    #define CONFIG_RTOS_TRACE        /* not referenced by current code, reserved */
+#define CONFIG_RTOS_TRACE        /* 当前代码无引用，预留 */
 #endif
 
 
 /* ============================================================================
- * Platform adaptation
+ * 平台适配
  * ============================================================================ */
 #ifndef PLATFORM_NO_FILE
-    #define PLATFORM_NO_FILE         /* no stdio FILE in RTOS/bare-metal environments */
+#define PLATFORM_NO_FILE         /* RTOS/裸机环境无 stdio FILE */
 #endif
 
 
 /* ============================================================================
- * Basic features (AP / STA — cannot be trimmed)
+ * 基础功能 (AP / STA — 不可裁剪)
  * ============================================================================ */
 #ifndef CONFIG_STATION
-    #define CONFIG_STATION
+#define CONFIG_STATION
 #endif
 #ifndef CONFIG_SOFTAP
-    #define CONFIG_SOFTAP
+#define CONFIG_SOFTAP
 #endif
 #ifndef CONFIG_OFFCHANNEL
-    #define CONFIG_OFFCHANNEL        /* low-level MAC feature, may be used by both AP and STA */
+#define CONFIG_OFFCHANNEL        /* 底层 MAC 功能，AP/STA 均可能用到 */
 #endif
 
 
 /* ============================================================================
- * Optional features (P2P / BT — controlled by AIC_FEATURE_P2P / AIC_FEATURE_BT in aic_cfg.mk)
+ * 可选功能 (P2P / BT — 由 aic_cfg.mk 的 AIC_FEATURE_P2P / AIC_FEATURE_BT 统一控制)
  * ============================================================================ */
 /* P2P */
 #ifdef AIC_FEATURE_P2P
-    #ifndef CONFIG_P2P_SUPPORT
-        #define CONFIG_P2P_SUPPORT
-    #endif
-    /*
-    * Note: after detecting CONFIG_P2P_SUPPORT, build_config.h chains in:
-    *   CONFIG_P2P            → wpa_supplicant P2P core
-    *   CONFIG_WIFI_DISPLAY   → Wi-Fi Display
-    *   CONFIG_GAS            → Generic Advertisement Service
-    * and rwnx_config.h defines, after detecting CONFIG_P2P_SUPPORT:
-    *   NX_P2P               → LMAC P2P support
-    *   CFG_P2P              → FMAC P2P support
-    */
+#ifndef CONFIG_P2P_SUPPORT
+#define CONFIG_P2P_SUPPORT
+#endif
+/*
+ * 注意: build_config.h 检测 CONFIG_P2P_SUPPORT 后链式定义:
+ *   CONFIG_P2P            → wpa_supplicant P2P 核心
+ *   CONFIG_WIFI_DISPLAY   → Wi-Fi Display
+ *   CONFIG_GAS            → Generic Advertisement Service
+ * rwnx_config.h 检测 CONFIG_P2P_SUPPORT 后定义:
+ *   NX_P2P               → LMAC P2P 支持
+ *   CFG_P2P              → FMAC P2P 支持
+ */
 #endif /* AIC_FEATURE_P2P */
 
-/* Bluetooth */
+/* 蓝牙 */
 #ifdef AIC_FEATURE_BT
-    #ifndef CONFIG_BT_SUPPORT
-        #define CONFIG_BT_SUPPORT
-    #endif
+#ifndef CONFIG_BT_SUPPORT
+#define CONFIG_BT_SUPPORT
+#endif
 #endif /* AIC_FEATURE_BT */
 
 

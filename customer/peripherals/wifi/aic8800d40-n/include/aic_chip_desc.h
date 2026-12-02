@@ -3,8 +3,6 @@
  *
  * All Rights Reserved
  *
- * SPDX-License-Identifier: Apache-2.0
- *
  * Chip description port interface - 单库统一 (one host lib for all chip families).
  *
  * host 侧不再使用 CONFIG_AIC88xx 型号宏: 全部型号差异收敛到本描述表,
@@ -27,10 +25,10 @@
 #define AIC_CHIP_ID_8800D80     3
 #define AIC_CHIP_ID_8800D80N    4
 #define AIC_CHIP_ID_8800D80X2   5
+#define AIC_CHIP_ID_8800DLN     6
 #define AIC_CHIP_ID_UNMATCHED   0xFFFF
 
-struct aic_chip_desc
-{
+struct aic_chip_desc {
     /* 对应的芯片 product id (AIC_CHIP_ID_xxx) */
     uint16_t chipid;
 
@@ -72,6 +70,16 @@ struct aic_chip_desc
     /* msg TX cfm 轮询路径 (原 CONFIG_AIC8801 send_pkt 分支) */
     uint8_t msgcfm_poll_path;
 
+    /* ---- msg 通道流控 ---- */
+
+    /* msg (hal msg) 发送免流控 (不查询 func1 flow_ctrl_reg credit)。
+     * D80N FW 不维护 msg fc (该寄存器恒 0), 必须置 1 直接发送,
+     * 对齐 Linux aicsdio.c aicwf_sdio_tx_msg 的型号特判。
+     * 缺省 0 = 流控 (原行为): 平台树 desc 表未同步本字段时行为不变,
+     * 无静默回归。DC/DW 流控由 func2 释放 (func_flag_tx) 动态决定,
+     * 与本字段无关 (见 sdio_co.c sdio_msg_fc_enabled())。 */
+    uint8_t msg_fc_bypass;
+
     /* ---- FW 协议行为 ---- */
 
     /* mm_get_sta_info_req 变长打包时附加 more_info 字节
@@ -84,6 +92,20 @@ struct aic_chip_desc
      * D80/D80N/D80X2 = 1; 8801/DC/DW = 0。
      * 控制信道表/监管域 5G 条目下发与 band 配置门控。 */
     uint8_t supports_5g;
+
+    /* ---- BT 能力 ---- */
+
+    /* 平台支持/启用 BT (硅能力 + 平台 BT feature, 由 platform 侧
+     * AIC_FEATURE_BT 派生填值)。host 行为门控:
+     *   1 时执行 aicbt_init 加载 BT patch, wifisetting 写 BT 共存项;
+     *   0 时全部跳过 (不再"试了失败再绕路")。
+     * 注意: 正向语义, 缺省 0 = 不启用 — 与 msg_fc_bypass 的反向缺省
+     * 不同, 平台树未同步本字段前 BT 不会加载, 各平台树必须显式
+     * 声明 .bt_support = 1 才有 BT (见 aidoc/memory/SYNC_CHANGELOG.md 2026-10-13
+     * 及 docs/AICWF_CHANGELOG.md 待出包章节)。
+     * desc 未缓存 (NULL) 时 host 回落原行为 (尝试加载, 内部仍有
+     * 型号/固件跳过路径兜底)。 */
+    uint8_t bt_support;
 };
 
 /* 查表接口 — platform 实现 (aic_chip_desc_port.c)。

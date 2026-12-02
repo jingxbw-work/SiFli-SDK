@@ -2,8 +2,6 @@
  * Copyright (C) 2018-2024 AICSemi Ltd.
  *
  * All Rights Reserved
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 
 #ifndef _WIFI_DEF_H_
@@ -81,6 +79,7 @@ typedef enum
     EAPOL_P2P_FIN_EVENT,
     PRO_DISC_REQ_EVENT,
     STA_DISCONNECT_EVENT,
+    WPA_STATE_EVENT,
     UNKNOWN_EVENT
 } AIC_WIFI_EVENT;
 
@@ -223,7 +222,7 @@ typedef struct _aic_wifi_event_data
         struct _aic_wifi_join_data  join_data;
         struct _aic_wifi_leave_data  leave_data;
         struct _aic_wifi_auth_deauth_data  auth_deauth_data;
-    } data;
+    }data;
     /* P2P 字段无条件保留 (原 #ifdef CONFIG_P2P_SUPPORT 守卫已移除):
      * aic_wifi_event_data 经 aic_wifi_event_callback 由 host 库跨边界传给 platform,
      * 若布局随 P2P 开关变化, host/platform 两侧 P2P 配置不一致时会静默 ABI 错位

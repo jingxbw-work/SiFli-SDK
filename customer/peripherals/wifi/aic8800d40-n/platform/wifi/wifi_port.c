@@ -566,6 +566,15 @@ static void aicwf_CliCmdCb(char *rsp)
 }
 
 /**
+ * @brief Hook or unhook the host event bus output callback
+ * @param on 1=register platform event callback, 0=unregister
+ */
+static void wifi_port_event_bus_hook(int on)
+{
+    aic_wifi_event_register(on ? aic_wifi_event_callback : NULL);
+}
+
+/**
  * @brief Entry of the WiFi driver init task
  *
  * The task manages the WiFi driver lifecycle through a semaphore, supporting:
@@ -588,7 +597,7 @@ static void aicwf_wifi_init_task(void *argv)
     aic_cli_set_cb(aicwf_CliCmdCb);
     while (1)
     {
-        aicwf_rtos_semaphore_wait(wifidev->wifi_task_sem, AIC_RTOS_WAIT_FOREVEVR);
+        aicwf_rtos_semaphore_wait(wifidev->wifi_task_sem, AIC_RTOS_WAIT_FOREVER);
         DBG_APP_INF("wifi_drive_op: %d\n", wifidev->wifi_drive_op);
 
         switch (wifidev->wifi_drive_op)
@@ -602,6 +611,7 @@ static void aicwf_wifi_init_task(void *argv)
         }
         case AIC_DRIVER_REBOOT_OPEN:
             aic_wifi_init(wifidev->wifi_mode, NULL);
+            wifi_port_event_bus_hook(1);
             if ((need_start) && (wifidev->g_wifi_init))
             {
                 wifidev->wifi_init_status = wifidev->g_wifi_init;
@@ -622,6 +632,7 @@ static void aicwf_wifi_init_task(void *argv)
             aic_sdio_host_predeinit();
             aicwf_sdio_pdn_wifi();
         case AIC_DRIVER_REBOOT_CLOSE:
+            wifi_port_event_bus_hook(0);
             aic_wifi_deinit(wifidev->wifi_mode);
             /* deinit stops everything, so reset the mode to UNKNOWN */
             wifidev->wifi_mode = WIFI_MODE_UNKNOWN;
@@ -636,12 +647,14 @@ static void aicwf_wifi_init_task(void *argv)
             AIC_WIFI_MODE restore_mode = wifidev->wifi_mode;
             aic_sdio_host_predeinit();
             aicwf_sdio_pdn_wifi();
+            wifi_port_event_bus_hook(0);
             aic_wifi_deinit(restore_mode);
             aicwf_sdio_reset_wifi();
             if (!aicwf_sdio_reset())
             {
                 if (aic_wifi_init(restore_mode, NULL) >= 0)
                 {
+                    wifi_port_event_bus_hook(1);
                     wifidev->wifi_init_status = wifidev->g_wifi_init;
                     wifi_bss_st = 0;
                     /* Restore AP only automatically (same mode is allowed by wifi_switch_mode);

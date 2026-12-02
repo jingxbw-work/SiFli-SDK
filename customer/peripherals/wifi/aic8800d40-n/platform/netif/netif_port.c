@@ -9,7 +9,7 @@
 //-------------------------------------------------------------------
 // Driver Header Files
 //-------------------------------------------------------------------
-#include "co_math.h"
+#include "aic_co_math.h"
 #include "netif_api.h"
 #include "wifi_api.h"
 #include "rtos_port.h"
@@ -276,6 +276,15 @@ void *aicwf_platform_net_buf_rx_alloc_copy(const uint8_t *eth_data, uint32_t len
  * @param buffer data buffer address
  * @return descriptor pointer (buffer - sizeof(void*))
  */
+uint8_t *aicwf_platform_net_buf_rx_data(void *ref)
+{
+    struct pbuf *p_buf = (struct pbuf *)ref;
+
+    if (p_buf == NULL)
+        return NULL;
+    return (uint8_t *)p_buf->payload;
+}
+
 void *aicwf_platform_net_buf_rx_desc(uint8_t *buffer)
 {
     return (void *)(buffer - sizeof(void *));
@@ -1068,7 +1077,7 @@ int aicwf_net_init(void)
 #endif /* CONFIG_RX_WAIT_LWIP */
 
     // Initial free tx buf
-    co_list_init(&netifdev->net_tx_buf_free_list);
+    aic_co_list_init(&netifdev->net_tx_buf_free_list);
     if (aicwf_rtos_semaphore_create(&netifdev->net_tx_buf_sema, "net_tx_buf_sema", NET_TXBUF_CNT, 0))
     {
         AIC_ASSERT_ERR(0);
@@ -1081,7 +1090,7 @@ int aicwf_net_init(void)
         if (net_tx_buffer)
         {
             //AIC_LOG_PRINTF("%s net_buf %d %x\n", __func__, i, (net_tx_buffer));
-            co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)(net_tx_buffer));
+            aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)(net_tx_buffer));
             netifdev->net_tx_buf_cnt++;
             aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
         }
@@ -1106,20 +1115,18 @@ int aicwf_net_init(void)
  */
 void aicwf_net_deinit(void)
 {
-    //uint8_t i;
-    //struct net_tx_buf_tag *tx_buf;
+    uint8_t i;
+    struct net_tx_buf_tag *tx_buf;
     struct aic_netif_dev *netifdev = &netif_dev;
 
-#ifndef CONFIG_DRIVER_ORM
     for (i = 0; i < NET_TXBUF_CNT; i++)
     {
         aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-        tx_buf = (struct net_tx_buf_tag *)co_list_pop_front(&netifdev->net_tx_buf_free_list);
+        tx_buf = (struct net_tx_buf_tag *)aic_co_list_pop_front(&netifdev->net_tx_buf_free_list);
         netifdev->net_tx_buf_cnt--;
         aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
         aicwf_rtos_free(tx_buf);
     }
-#endif
 
     aicwf_rtos_semaphore_delete(netifdev->net_tx_buf_sema);
     aicwf_rtos_mutex_delete(netifdev->net_tx_buf_mutex);
@@ -1179,20 +1186,20 @@ net_buf_tx_t *aicwf_net_buf_tx_alloc(const uint8_t *payload, uint32_t length)
     ext_len = 8 + 64;
     offset = 4 + 32;
 #endif
-    void *obuf = aicwf_rtos_malloc(CO_ALIGN4_HI(sizeof(net_buf_tx_t)) + CO_ALIGN4_HI(length + reserved_len) + ext_len);
+    void *obuf = aicwf_rtos_malloc(AIC_CO_ALIGN4_HI(sizeof(net_buf_tx_t)) + AIC_CO_ALIGN4_HI(length + reserved_len) + ext_len);
     if (!obuf)
     {
         DBG_NETAL_ERR("%s tx buffer null\n", __func__);
         return NULL;
     }
 #ifdef  CONFIG_SDIO_ADMA
-    void *nbuf = (void *)CO_ALIGN4_HI((uint32_t)obuf);
+    void *nbuf = (void *)AIC_CO_ALIGN4_HI((uint32_t)obuf);
 #else
     void *nbuf = obuf;
 #endif
     net_buf_tx_t *buf = (net_buf_tx_t *)nbuf;
     memset(buf, 0, (sizeof(net_buf_tx_t)));
-    uint8_t *payload_buf = (uint8_t *)buf + CO_ALIGN4_HI(sizeof(net_buf_tx_t)) + offset;
+    uint8_t *payload_buf = (uint8_t *)buf + AIC_CO_ALIGN4_HI(sizeof(net_buf_tx_t)) + offset;
     memcpy((payload_buf + reserved_len), payload, length);
     buf->data_ptr = (payload_buf + reserved_len);
     buf->data_len = length;
@@ -1236,9 +1243,9 @@ void aicwf_net_buf_tx_free(net_buf_tx_t *buf)
     else if (TCPIP_PKTTYPE_ETHER == buf->pkt_type)
     {
         //buf->data_ptr -= (SDIO_HOSTDESC_SIZE);
-        //buf->data_ptr -= sizeof(struct co_list_hdr);
+        //buf->data_ptr -= sizeof(struct aic_co_list_hdr);
         uint8_t *list_hdr = (uint8_t *)buf;
-        list_hdr -= sizeof(struct co_list_hdr);
+        list_hdr -= sizeof(struct aic_co_list_hdr);
         //AIC_LOG_PRINTF("%s buf %p, net_buf %p\n", __func__, list_hdr, buf->data_ptr);
 #if NET_IF_UAP_NCPYBUF
         /* [PLATFORM] nocopy TX free: pmsg==buf → free the linearized heap buffer
@@ -1260,7 +1267,7 @@ void aicwf_net_buf_tx_free(net_buf_tx_t *buf)
         }
 #endif
         aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-        co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)(list_hdr));
+        aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)(list_hdr));
         netifdev->net_tx_buf_cnt++;
         aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
         aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
@@ -1282,7 +1289,7 @@ static uint32_t __aicwf_net_buf_tx_free_list_cnt(void)
     struct aic_netif_dev *netifdev = &netif_dev;
 #if 1
     aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-    uint32_t cnt = co_list_cnt(&netifdev->net_tx_buf_free_list);
+    uint32_t cnt = aic_co_list_cnt(&netifdev->net_tx_buf_free_list);
     aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
     return cnt;
 #else
@@ -1537,7 +1544,7 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
         if (ret == 0)
         {
             aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-            tx_buf = (struct net_tx_buf_tag *)co_list_pop_front(&netifdev->net_tx_buf_free_list);
+            tx_buf = (struct net_tx_buf_tag *)aic_co_list_pop_front(&netifdev->net_tx_buf_free_list);
             netifdev->net_tx_buf_cnt--;
             aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
         }
@@ -1600,7 +1607,7 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
             {
                 DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
                 aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-                co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)tx_buf);
+                aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)tx_buf);
                 netifdev->net_tx_buf_cnt++;
                 aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
                 aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
@@ -1756,7 +1763,7 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
         if (ret == 0)
         {
             aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-            tx_buf = (struct net_tx_buf_tag *)co_list_pop_front(&netifdev->net_tx_buf_free_list);
+            tx_buf = (struct net_tx_buf_tag *)aic_co_list_pop_front(&netifdev->net_tx_buf_free_list);
             netifdev->net_tx_buf_cnt--;
             aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
         }
@@ -1798,7 +1805,7 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
             {
                 DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
                 aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-                co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)tx_buf);
+                aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)tx_buf);
                 netifdev->net_tx_buf_cnt++;
                 aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
                 aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);
@@ -1835,7 +1842,7 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
                 {
                     DBG_NETAL_INF("lwip_wifi_out_buf:fb alloc fail\n");
                     aicwf_rtos_mutex_lock(netifdev->net_tx_buf_mutex, -1);
-                    co_list_push_back(&netifdev->net_tx_buf_free_list, (struct co_list_hdr *)tx_buf);
+                    aic_co_list_push_back(&netifdev->net_tx_buf_free_list, (struct aic_co_list_hdr *)tx_buf);
                     netifdev->net_tx_buf_cnt++;
                     aicwf_rtos_mutex_unlock(netifdev->net_tx_buf_mutex);
                     aicwf_rtos_semaphore_signal(netifdev->net_tx_buf_sema, 0);

@@ -1,13 +1,11 @@
 /**
  ****************************************************************************************
  *
- * @file co_utils.h
+ * @file aic_co_utils.h
  *
  * @brief Common utilities definitions
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  ****************************************************************************************
  */
@@ -17,7 +15,7 @@
 
 /**
  ****************************************************************************************
- * @defgroup CO_UTILS CO_UTILS
+ * @defgroup AIC_CO_UTILS AIC_CO_UTILS
  * @ingroup COMMON
  * @brief  Common utilities
  *
@@ -33,7 +31,7 @@
 #include "aic_porting_types.h"
 #include "compiler.h"
 #include <limits.h>
-#include "co_math.h"
+#include "aic_co_math.h"
 #include "aic_log.h"
 
 /*
@@ -47,7 +45,7 @@
  * @return The association index
  ****************************************************************************************
  */
-#define CO_STAIDX_TO_AID(sta_idx) ((sta_idx) + 1)
+#define AIC_CO_STAIDX_TO_AID(sta_idx) ((sta_idx) + 1)
 
 /**
  ****************************************************************************************
@@ -57,7 +55,7 @@
  * @return The index of the element
  ****************************************************************************************
  */
-#define CO_GET_INDEX(__element_ptr, __array_ptr) ((__element_ptr) - (__array_ptr))
+#define AIC_CO_GET_INDEX(__element_ptr, __array_ptr) ((__element_ptr) - (__array_ptr))
 
 /**
  ****************************************************************************************
@@ -66,7 +64,7 @@
  * @return The number of the element
  ****************************************************************************************
  */
-#define CO_ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define AIC_CO_ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
 /// Length of a char in bytes
 #define CHAR_LEN    (CHAR_BIT/8)
@@ -74,7 +72,7 @@
 /// Pack a structure field
 #define __PACKED16 __attribute__ ((__packed__))
 #ifndef __PACKED
-    #define __PACKED __attribute__ ((__packed__))
+#define __PACKED __attribute__ ((__packed__))
 #endif
 
 /**
@@ -129,9 +127,9 @@
  * @return The 16 bits value.
  ****************************************************************************************
  */
-__STATIC_INLINE uint16_t co_read16(void const *ptr16)
+__STATIC_INLINE uint16_t aic_co_read16(void const *ptr16)
 {
-    return *((uint16_t *)ptr16);
+    return *((uint16_t*)ptr16);
 }
 
 /**
@@ -141,9 +139,9 @@ __STATIC_INLINE uint16_t co_read16(void const *ptr16)
  * @param[in] value The value to write.
  ****************************************************************************************
  */
-__STATIC_INLINE void co_write16(void const *ptr16, uint32_t value)
+__STATIC_INLINE void aic_co_write16(void const *ptr16, uint32_t value)
 {
-    *(uint16_t *)ptr16 = value;
+    *(uint16_t*)ptr16 = value;
 }
 
 /**
@@ -153,9 +151,9 @@ __STATIC_INLINE void co_write16(void const *ptr16, uint32_t value)
  * @return The 32 bit value.
  ****************************************************************************************
  */
-__STATIC_INLINE uint32_t co_read32(void const *ptr32)
+__STATIC_INLINE uint32_t aic_co_read32(void const *ptr32)
 {
-    return *((uint32_t *)ptr32);
+    return *((uint32_t*)ptr32);
 }
 
 /**
@@ -165,9 +163,9 @@ __STATIC_INLINE uint32_t co_read32(void const *ptr32)
  * @param[in] value The value to write.
  ****************************************************************************************
  */
-__STATIC_INLINE void co_write32(void const *ptr32, uint32_t value)
+__STATIC_INLINE void aic_co_write32(void const *ptr32, uint32_t value)
 {
-    *(uint32_t *)ptr32 = value;
+    *(uint32_t*)ptr32 = value;
 }
 
 /**
@@ -183,9 +181,9 @@ __STATIC_INLINE void co_write32(void const *ptr32, uint32_t value)
  * @param[in] len Length to be copied (in bytes)
  ****************************************************************************************
  */
-__STATIC_INLINE void co_copy32(uint32_t *dst, uint32_t *src, uint32_t len)
+__STATIC_INLINE void aic_co_copy32(uint32_t *dst, uint32_t *src, uint32_t len)
 {
-    len = CO_ALIGN4_HI(len) / 4;
+    len = AIC_CO_ALIGN4_HI(len)/4;
     while (len--)
     {
         *dst++ = *src++;
@@ -199,15 +197,15 @@ __STATIC_INLINE void co_copy32(uint32_t *dst, uint32_t *src, uint32_t len)
  * @return The read value
  ****************************************************************************************
  */
-__STATIC_INLINE uint8_t co_read8p(uint32_t addr)
+__STATIC_INLINE uint8_t aic_co_read8p(uint32_t addr)
 {
-#ifdef CFG_RWTL
+    #ifdef CFG_RWTL
     int shift = (addr & 0x1) * 8;
     uint16_t *ptr = (uint16_t *)(addr / 2);
     return ((uint8_t)((*ptr >> shift) & 0xFF));
-#else
+    #else
     return (*(uint8_t *)(long)addr);
-#endif
+    #endif
 }
 
 /**
@@ -217,15 +215,15 @@ __STATIC_INLINE uint8_t co_read8p(uint32_t addr)
  * @param[in] value The value to write.
  ****************************************************************************************
  */
-__STATIC_INLINE void co_write8p(uint32_t addr, uint8_t value)
+__STATIC_INLINE void aic_co_write8p(uint32_t addr, uint8_t value)
 {
-#ifdef CFG_RWTL
+    #ifdef CFG_RWTL
     int shift = (addr & 0x1) * 8;
     uint16_t *ptr = (uint16_t *)(addr / 2);
-    *ptr = (*ptr & ~(0xFF << shift)) | ((value & 0xFF) << shift);
-#else
+    *ptr =  (*ptr & ~(0xFF << shift)) | ((value & 0xFF) << shift);
+    #else
     *(uint8_t *)(long)addr = value;
-#endif
+    #endif
 }
 
 
@@ -236,17 +234,17 @@ __STATIC_INLINE void co_write8p(uint32_t addr, uint8_t value)
  * @return The 16 bits value.
  ****************************************************************************************
  */
-__STATIC_INLINE uint16_t co_read16p(uint32_t addr)
+__STATIC_INLINE uint16_t aic_co_read16p(uint32_t addr)
 {
-#ifdef CFG_RWTL
-    return ((((uint16_t)co_read8p(addr + 1)) << 8) | co_read8p(addr));
-#else
-    struct co_read16_struct
+    #ifdef CFG_RWTL
+    return ((((uint16_t)aic_co_read8p(addr + 1)) << 8) | aic_co_read8p(addr));
+    #else
+    struct aic_co_read16_struct
     {
         uint16_t val __PACKED16;
-    } *ptr = (struct co_read16_struct *)(long)addr;
+    } *ptr = (struct aic_co_read16_struct*)(long)addr;
     return ptr->val;
-#endif
+    #endif
 }
 
 /**
@@ -256,19 +254,19 @@ __STATIC_INLINE uint16_t co_read16p(uint32_t addr)
  * @param[in] value The value to write.
  ****************************************************************************************
  */
-__STATIC_INLINE void co_write16p(uint32_t addr, uint32_t value)
+__STATIC_INLINE void aic_co_write16p(uint32_t addr, uint32_t value)
 {
-#ifdef CFG_RWTL
-    co_write8p(addr, value & 0xFF);
-    co_write8p(addr + 1, ((value >> 8) & 0xFF));
-#else
-    struct co_read16_struct
+    #ifdef CFG_RWTL
+    aic_co_write8p(addr, value & 0xFF);
+    aic_co_write8p(addr + 1, ((value >> 8) & 0xFF));
+    #else
+    struct aic_co_read16_struct
     {
         uint16_t val __PACKED16;
-    } *ptr = (struct co_read16_struct *)(long) addr;
+    } *ptr = (struct aic_co_read16_struct*)(long) addr;
 
     ptr->val = value;
-#endif
+    #endif
 }
 
 /**
@@ -278,9 +276,9 @@ __STATIC_INLINE void co_write16p(uint32_t addr, uint32_t value)
  * @return The 24 bits value, on a 32-bit variable.
  ****************************************************************************************
  */
-__STATIC_INLINE uint32_t co_read24p(uint32_t addr)
+__STATIC_INLINE uint32_t aic_co_read24p(uint32_t addr)
 {
-    return ((((uint32_t)co_read16p(addr + 1)) << 8) | co_read8p(addr));
+    return ((((uint32_t)aic_co_read16p(addr + 1)) << 8) | aic_co_read8p(addr));
 }
 
 /**
@@ -290,10 +288,10 @@ __STATIC_INLINE uint32_t co_read24p(uint32_t addr)
  * @param[in] value The value to write.
  ****************************************************************************************
  */
-__STATIC_INLINE void co_write24p(uint32_t addr, uint32_t value)
+__STATIC_INLINE void aic_co_write24p(uint32_t addr, uint32_t value)
 {
-    co_write8p(addr, value & 0xFF);
-    co_write16p(addr + 1, ((value >> 8) & 0xFFFF));
+    aic_co_write8p(addr, value & 0xFF);
+    aic_co_write16p(addr + 1, ((value >> 8) & 0xFFFF));
 }
 
 /**
@@ -303,17 +301,17 @@ __STATIC_INLINE void co_write24p(uint32_t addr, uint32_t value)
  * @return The 32 bits value.
  ****************************************************************************************
  */
-__STATIC_INLINE uint32_t co_read32p(uint32_t addr)
+__STATIC_INLINE uint32_t aic_co_read32p(uint32_t addr)
 {
-#ifdef CFG_RWTL
-    return ((((uint32_t)co_read16p(addr + 2)) << 16) | co_read16p(addr));
-#else
-    struct co_read32_struct
+    #ifdef CFG_RWTL
+    return ((((uint32_t)aic_co_read16p(addr + 2)) << 16) | aic_co_read16p(addr));
+    #else
+    struct aic_co_read32_struct
     {
         uint32_t val __PACKED;
-    } *ptr = (struct co_read32_struct *)(long) addr;
+    } *ptr = (struct aic_co_read32_struct*)(long) addr;
     return ptr->val;
-#endif
+    #endif
 }
 
 /**
@@ -323,18 +321,18 @@ __STATIC_INLINE uint32_t co_read32p(uint32_t addr)
  * @param[in] value The value to write.
  ****************************************************************************************
  */
-__STATIC_INLINE void co_write32p(uint32_t addr, uint32_t value)
+__STATIC_INLINE void aic_co_write32p(uint32_t addr, uint32_t value)
 {
-#ifdef CFG_RWTL
-    co_write16p(addr, value & 0xFFFF);
-    co_write16p(addr + 2, ((value >> 16) & 0xFFFF));
-#else
-    struct co_read32_struct
+    #ifdef CFG_RWTL
+    aic_co_write16p(addr, value & 0xFFFF);
+    aic_co_write16p(addr + 2, ((value >> 16) & 0xFFFF));
+    #else
+    struct aic_co_read32_struct
     {
         uint32_t val __PACKED;
-    } *ptr = (struct co_read32_struct *)(long) addr;
+    } *ptr = (struct aic_co_read32_struct*)(long) addr;
     ptr->val = value;
-#endif
+    #endif
 }
 
 /**
@@ -344,17 +342,17 @@ __STATIC_INLINE void co_write32p(uint32_t addr, uint32_t value)
  * @return The 64 bits value.
  ****************************************************************************************
  */
-__STATIC_INLINE uint64_t co_read64p(uint32_t addr)
+__STATIC_INLINE uint64_t aic_co_read64p(uint32_t addr)
 {
-#ifdef CFG_RWTL
-    return ((((uint64_t)co_read32p(addr + 4)) << 32) | co_read32p(addr));
-#else
-    struct co_read64_struct
+    #ifdef CFG_RWTL
+    return ((((uint64_t)aic_co_read32p(addr + 4)) << 32) | aic_co_read32p(addr));
+    #else
+    struct aic_co_read64_struct
     {
         uint64_t val __PACKED;
-    } *ptr = (struct co_read64_struct *)(long) addr;
+    } *ptr = (struct aic_co_read64_struct*)(long) addr;
     return ptr->val;
-#endif
+    #endif
 }
 
 /**
@@ -367,11 +365,11 @@ __STATIC_INLINE uint64_t co_read64p(uint32_t addr)
  * @return true if the buffers are equal, false otherwise
  ****************************************************************************************
  */
-__STATIC_INLINE bool co_cmp8p(uint32_t pkd, uint8_t const *ptr, uint32_t len)
+__STATIC_INLINE bool aic_co_cmp8p(uint32_t pkd, uint8_t const *ptr, uint32_t len)
 {
     while (len--)
     {
-        if (co_read8p(pkd++) != (*ptr++ & 0xFF))
+        if (aic_co_read8p(pkd++) != (*ptr++ & 0xFF))
             return false;
     }
     return true;
@@ -386,11 +384,11 @@ __STATIC_INLINE bool co_cmp8p(uint32_t pkd, uint8_t const *ptr, uint32_t len)
  * @param[in] len Length to be copied
  ****************************************************************************************
  */
-__STATIC_INLINE void co_pack8p(uint32_t dst, uint8_t const *src, uint32_t len)
+__STATIC_INLINE void aic_co_pack8p(uint32_t dst, uint8_t const *src, uint32_t len)
 {
     while (len--)
     {
-        co_write8p(dst++, *src++);
+        aic_co_write8p(dst++, *src++);
     }
 }
 
@@ -403,11 +401,11 @@ __STATIC_INLINE void co_pack8p(uint32_t dst, uint8_t const *src, uint32_t len)
  * @param[in] len Length to be copied
  ****************************************************************************************
  */
-__STATIC_INLINE void co_unpack8p(uint8_t *dst, uint32_t src, uint32_t len)
+__STATIC_INLINE void aic_co_unpack8p(uint8_t *dst, uint32_t src, uint32_t len)
 {
     while (len--)
     {
-        *dst++ = co_read8p(src++);
+        *dst++ = aic_co_read8p(src++);
     }
 }
 
@@ -420,11 +418,11 @@ __STATIC_INLINE void co_unpack8p(uint8_t *dst, uint32_t src, uint32_t len)
  * @param[in] len Length to be copied
  ****************************************************************************************
  */
-__STATIC_INLINE void co_copy8p(uint32_t dst, uint32_t src, uint32_t len)
+__STATIC_INLINE void aic_co_copy8p(uint32_t dst, uint32_t src, uint32_t len)
 {
     while (len--)
     {
-        co_write8p(dst++, co_read8p(src++));
+        aic_co_write8p(dst++, aic_co_read8p(src++));
     }
 }
 
@@ -438,24 +436,24 @@ __STATIC_INLINE void co_copy8p(uint32_t dst, uint32_t src, uint32_t len)
  * @return true if the specified bit is set, false otherwise
  ****************************************************************************************
  */
-__STATIC_INLINE uint8_t co_val_get(uint8_t const array[], int lsb, int width)
+__STATIC_INLINE uint8_t aic_co_val_get(uint8_t const array[], int lsb, int width)
 {
     int msb = lsb + width - 1;
-    int l_byte_idx = lsb / 8;
-    int m_byte_idx = msb / 8;
+    int l_byte_idx = lsb/8;
+    int m_byte_idx = msb/8;
     uint8_t val;
 
     if (m_byte_idx == l_byte_idx)
     {
-        uint8_t mask = CO_BIT(width) - 1;
+        uint8_t mask = AIC_CO_BIT(width) - 1;
         int shift = lsb % 8;
         val = (array[l_byte_idx] >> shift) & mask;
     }
     else
     {
         uint8_t l_bits_cnt = m_byte_idx * 8 - lsb;
-        uint8_t l_mask = CO_BIT(l_bits_cnt) - 1;
-        uint8_t m_mask = CO_BIT(width - l_bits_cnt) - 1;
+        uint8_t l_mask = AIC_CO_BIT(l_bits_cnt) - 1;
+        uint8_t m_mask = AIC_CO_BIT(width - l_bits_cnt) - 1;
         int l_shift = lsb % 8;
         val = (array[l_byte_idx] >> l_shift) & l_mask;
         val |= (array[m_byte_idx] & m_mask) << l_bits_cnt;
@@ -473,15 +471,15 @@ __STATIC_INLINE uint8_t co_val_get(uint8_t const array[], int lsb, int width)
  * @param[in] val Value to be set
  ****************************************************************************************
  */
-__STATIC_INLINE void co_val_set(uint8_t array[], int lsb, int width, uint8_t val)
+__STATIC_INLINE void aic_co_val_set(uint8_t array[], int lsb, int width, uint8_t val)
 {
     int msb = lsb + width - 1;
-    int l_byte_idx = lsb / 8;
-    int m_byte_idx = msb / 8;
+    int l_byte_idx = lsb/8;
+    int m_byte_idx = msb/8;
 
     if (m_byte_idx == l_byte_idx)
     {
-        uint8_t mask = CO_BIT(width) - 1;
+        uint8_t mask = AIC_CO_BIT(width) - 1;
         int shift = lsb % 8;
         array[l_byte_idx] &= ~(mask << shift);
         array[l_byte_idx] |= (val & mask) << shift;
@@ -489,8 +487,8 @@ __STATIC_INLINE void co_val_set(uint8_t array[], int lsb, int width, uint8_t val
     else
     {
         uint8_t l_bits_cnt = m_byte_idx * 8 - lsb;
-        uint8_t l_mask = CO_BIT(l_bits_cnt) - 1;
-        uint8_t m_mask = CO_BIT(width - l_bits_cnt) - 1;
+        uint8_t l_mask = AIC_CO_BIT(l_bits_cnt) - 1;
+        uint8_t m_mask = AIC_CO_BIT(width - l_bits_cnt) - 1;
         int l_shift = lsb % 8;
         array[l_byte_idx] &= ~(l_mask << l_shift);
         array[m_byte_idx] &= ~m_mask;
@@ -508,9 +506,9 @@ __STATIC_INLINE void co_val_set(uint8_t array[], int lsb, int width, uint8_t val
  * @return true if the specified bit is set, false otherwise
  ****************************************************************************************
  */
-__STATIC_INLINE bool co_bit_is_set(uint8_t const array[], int pos)
+__STATIC_INLINE bool aic_co_bit_is_set(uint8_t const array[], int pos)
 {
-    return ((array[pos / 8] & CO_BIT(pos % 8)) != 0);
+    return ((array[pos / 8] & AIC_CO_BIT(pos % 8)) != 0);
 }
 
 /**
@@ -521,9 +519,9 @@ __STATIC_INLINE bool co_bit_is_set(uint8_t const array[], int pos)
  * @param[in] pos Bit position to be set
  ****************************************************************************************
  */
-__STATIC_INLINE void co_bit_set(uint8_t array[], uint8_t pos)
+__STATIC_INLINE void aic_co_bit_set(uint8_t array[], uint8_t pos)
 {
-    array[pos / 8] |= CO_BIT(pos % 8);
+    array[pos / 8] |= AIC_CO_BIT(pos % 8);
 }
 
 /**
@@ -534,9 +532,9 @@ __STATIC_INLINE void co_bit_set(uint8_t array[], uint8_t pos)
  * @param[in] pos Bit position to be cleared
  ****************************************************************************************
  */
-__STATIC_INLINE void co_bit_clr(uint8_t array[], uint8_t pos)
+__STATIC_INLINE void aic_co_bit_clr(uint8_t array[], uint8_t pos)
 {
-    array[pos / 8] &= ~CO_BIT(pos % 8);
+    array[pos / 8] &= ~AIC_CO_BIT(pos % 8);
 }
 
 

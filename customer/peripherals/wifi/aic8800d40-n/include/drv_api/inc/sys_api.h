@@ -2,8 +2,6 @@
  * Copyright (C) 2018-2024 AICSemi Ltd.
  *
  * All Rights Reserved
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 
 #ifndef _SYS_DESIRE_H_
@@ -19,21 +17,20 @@
 #define CHIP_REV_U03                0x7
 #define CHIP_SUB_REV_U04            0x20
 
-typedef enum
-{
+typedef enum {
     PRODUCT_ID_AIC8801 = 0,
     PRODUCT_ID_AIC8800DC,
     PRODUCT_ID_AIC8800DW,
     PRODUCT_ID_AIC8800D80,
     PRODUCT_ID_AIC8800D80N,
     PRODUCT_ID_AIC8800D80X2,
+    PRODUCT_ID_AIC8800DLN, /* Append: preserve existing product IDs. */
 } AICWF_IC;
 
 #define HOST_BUS_SLEEP              0
 #define HOST_BUS_ACTIVE             1
 
-typedef enum
-{
+typedef enum {
     HOST_TYPE_DATA_FW2SOC   = 0X00,
     HOST_TYPE_DATA_SOC2FW   = 0X01,
     HOST_TYPE_CFG           = 0X10,
@@ -65,8 +62,8 @@ uint16_t aicwf_get_runtime_chipid(void);
  * (hal_co.c). Call aic_pwrctl_enable_set(0) in platform init to disable all
  * pwrctl flows (task init/wakeup/sleep/pktcnt). Default = 1 (enabled). */
 #if defined(CONFIG_SDIO_BUS_PWRCTRL) || defined(CONFIG_USB_SUPPORT)
-    void aic_pwrctl_enable_set(uint8_t enable);
-    uint8_t aic_pwrctl_enable_get(void);
+void aic_pwrctl_enable_set(uint8_t enable);
+uint8_t aic_pwrctl_enable_get(void);
 #endif
 
 #endif /* _SYS_DESIRE_H_ */

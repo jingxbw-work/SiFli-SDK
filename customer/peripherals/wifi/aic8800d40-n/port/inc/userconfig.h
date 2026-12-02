@@ -1,10 +1,4 @@
 /*
- * Copyright (C) 2018-2026 AICSemi Ltd.
- *
- * SPDX-License-Identifier: Apache-2.0
- */
-
-/*
  * Shim header replacing platform/fmac/userconfig.h
  * Contains struct definitions only (no platform code).
  */
@@ -14,8 +8,7 @@
 
 #include "aic_porting_types.h"
 
-typedef struct
-{
+typedef struct {
     uint8_t enable;
     uint8_t dsss;
     uint8_t ofdmlowrate_2g4;
@@ -28,16 +21,14 @@ typedef struct
     uint8_t ofdm1024qam_5g;
 } aic_txpwr_lvl_conf_t;
 
-typedef struct
-{
+typedef struct {
     uint8_t enable;
     int8_t pwrlvl_11b_11ag_2g4[12];
     int8_t pwrlvl_11n_11ac_2g4[10];
     int8_t pwrlvl_11ax_2g4[12];
 } aic_txpwr_lvl_conf_v2_t;
 
-typedef struct
-{
+typedef struct {
     uint8_t enable;
     int8_t pwrlvl_11b_11ag_2g4[12];
     int8_t pwrlvl_11n_11ac_2g4[10];
@@ -47,8 +38,7 @@ typedef struct
     int8_t pwrlvl_11ax_5g[12];
 } aic_txpwr_lvl_conf_v3_t;
 
-typedef struct
-{
+typedef struct {
     uint8_t enable;
     int8_t pwrlvl_11b_11ag_2g4[12];
     int8_t pwrlvl_11n_11ac_2g4[10];
@@ -61,8 +51,7 @@ typedef struct
     int8_t pwrlvl_11ax_6g[12];
 } aic_txpwr_lvl_conf_v4_t;
 
-typedef struct
-{
+typedef struct {
     uint8_t enable;
     uint8_t dsss;
     uint8_t ofdmlowrate_2g4;
@@ -75,8 +64,7 @@ typedef struct
     uint8_t ofdm1024qam_5g;
 } aic_txpwr_idx_conf_t;
 
-typedef struct
-{
+typedef struct {
     uint8_t enable;
     int8_t chan_1_4;
     int8_t chan_5_9;
@@ -87,15 +75,13 @@ typedef struct
     int8_t chan_142_165;
 } aic_txpwr_ofst_conf_t;
 
-typedef struct
-{
+typedef struct {
     int8_t enable;
     int8_t pwrofst2x_tbl_2g4[3][3];
     int8_t pwrofst2x_tbl_5g[3][6];
 } aic_txpwr_ofst2x_conf_t;
 
-typedef struct
-{
+typedef struct {
     uint8_t enable;
     uint8_t pwrofst_flags;
     int8_t pwrofst2x_tbl_2g4_ant0[3][3];
@@ -106,15 +92,13 @@ typedef struct
     int8_t pwrofst2x_tbl_6g_ant1[15];
 } aic_txpwr_ofst2x_conf_v2_t;
 
-typedef struct
-{
+typedef struct {
     uint8_t enable;
     uint8_t xtal_cap;
     uint8_t xtal_cap_fine;
 } aic_xtal_cap_conf_t;
 
-typedef struct
-{
+typedef struct {
     aic_txpwr_lvl_conf_t txpwr_lvl;
     aic_txpwr_lvl_conf_v2_t txpwr_lvl_v2;
     aic_txpwr_lvl_conf_v3_t txpwr_lvl_v3;
@@ -125,8 +109,7 @@ typedef struct
     aic_xtal_cap_conf_t xtal_cap;
 } aic_userconfig_info_t;
 
-typedef struct
-{
+typedef struct {
     aic_txpwr_idx_conf_t txpwr_idx;
     aic_txpwr_ofst_conf_t txpwr_ofst;
     aic_xtal_cap_conf_t xtal_cap;
@@ -135,15 +118,28 @@ typedef struct
 extern aic_nvram_info_t aic_nvram_info;
 extern aic_userconfig_info_t aic_userconfig_info;
 
-enum aicbtu_btport_type
+/* WiFi settings 参数 patch 表 {offset, value} (参考 SDK rom_patch.c
+ * patch_tbl_wifisetting 机制): host 在 patch config 阶段按表经 SDIO/USB
+ * dbg mem write 一次性写入 FW 参数区; 总开关 aic_wifi_patch_enable:
+ * 0=整表不生效, 1=按表逐项写入 (value 可为 0)。
+ * 具体 offset/value 及芯片差异在 userconfig.c 内按芯片维护, host 不做芯片分支。 */
+typedef struct
 {
+    uint32_t offset; /* 相对 wifisetting_cfg_addr 的字段偏移 */
+    uint32_t value;  /* 写入的 32bit 值 */
+} aic_wifi_patch_entry_t;
+
+extern const uint8_t aic_wifi_patch_enable;
+extern const aic_wifi_patch_entry_t aic_wifi_patch_tbl[];
+extern const uint32_t aic_wifi_patch_tbl_num;
+
+enum aicbtu_btport_type {
     AICBTU_BTPORT_NULL,
     AICBTU_BTPORT_MB,
     AICBTU_BTPORT_UART,
 };
 
-enum aicbtu_btmode_type
-{
+enum aicbtu_btmode_type {
     AICBTU_BTMODE_BT_ONLY_SW = 0x0,
     AICBTU_BTMODE_BT_WIFI_COMBO,
     AICBTU_BTMODE_BT_ONLY,
@@ -153,22 +149,19 @@ enum aicbtu_btmode_type
     AICBTU_MODE_NULL = 0xFF,
 };
 
-enum aicbtu_uart_baud_type
-{
+enum aicbtu_uart_baud_type {
     AICBTU_UART_BAUD_115200     = 115200,
     AICBTU_UART_BAUD_921600     = 921600,
     AICBTU_UART_BAUD_1_5M       = 1500000,
     AICBTU_UART_BAUD_3_25M      = 3250000,
 };
 
-enum aicbtu_user_uart_flowctrl_type
-{
+enum aicbtu_user_uart_flowctrl_type {
     AICBTU_UART_FLOWCTRL_DISABLE = 0x0,
     AICBTU_UART_FLOWCTRL_ENABLE,
 };
 
-typedef struct
-{
+typedef struct {
     uint32_t btmode;
     uint32_t btport;
     uint32_t uart_baud;
@@ -180,8 +173,7 @@ typedef struct
 
 extern aicbt_user_info_t aicbt_user_info;
 
-enum
-{
+enum {
     VRF_LDO_MODE,
     VRF_DCDC_MODE,
 };

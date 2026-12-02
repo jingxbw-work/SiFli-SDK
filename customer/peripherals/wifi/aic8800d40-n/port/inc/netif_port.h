@@ -3,8 +3,6 @@
  *
  * All Rights Reserved
  *
- * SPDX-License-Identifier: Apache-2.0
- *
  * Network port header: ops-dispatch macros.
  */
 
@@ -19,7 +17,7 @@
 #define AICWF_WIFI_HDR_LEN      0
 
 #ifndef CONFIG_LWIP
-    typedef int             err_t;
+typedef int             err_t;
 #endif
 
 extern struct aic_netif_dev netif_dev;
@@ -31,30 +29,28 @@ void *aicwf_platform_net_buf_rx_alloc(uint32_t length);
 void *aicwf_platform_net_buf_rx_desc(uint8_t *buffer);
 void  aicwf_platform_net_buf_rx_free(void *ref);
 void  aicwf_platform_net_buf_tx_free(void *ref);
-/* [PLATFORM] RX zero-copy fallback: allocate a pbuf, copy eth_data into its
- * payload and return the pbuf pointer (the host layer holds no lwip headers,
- * the platform layer does alloc+copy).
- * Returns NULL on failure. Called by host lib rwnx_utils.c under CONFIG_RX_NOCOPY. */
+/* [FEAT] RX 零拷贝回退: 分配 pbuf 并将 eth_data 拷入其 payload 后返回
+ * pbuf 指针（host 层不持有 lwip 头，由 platform 层完成 alloc+copy）。
+ * 失败返回 NULL。CONFIG_RX_NOCOPY 下 host 库 rwnx_utils.c 调用。 */
 void  *aicwf_platform_net_buf_rx_alloc_copy(const uint8_t *eth_data, uint32_t len);
+/* 获取 RX net buf 池页数据指针 (rx_alloc/rx_alloc_copy 返回值),
+ * 供回退帧单拷贝路径读 ethertype 做 EAPOL 分流; 失败返回 NULL */
+uint8_t *aicwf_platform_net_buf_rx_data(void *ref);
 
-/* [PLATFORM] nocopy TX (NET_IF_UAP_NCPYBUF=1): SDIO aggregation copy hook.
- * Single-segment pbuf is memcpy'd directly; chained pbufs are scatter copied per
- * segment (the first segment contains the hostdesc area).
- * Called by host lib sdio_co.c, implemented by platform netif_port.c
- * (needs lwip pbuf access). */
+/* [FEAT] nocopy TX (NET_IF_UAP_NCPYBUF=1): SDIO 聚合阶段拷贝 hook。
+ * 单段 pbuf 直接 memcpy；链式 pbuf 按段 scatter copy（首段含 hostdesc 区域）。
+ * 由 host 库 sdio_co.c 调用，platform netif_port.c 实现（需 lwip pbuf 访问）。 */
 void  aicwf_platform_nocopy_aggr_copy(void *pmsg, const uint8_t *src,
                                       uint32_t len, uint8_t *dst);
 
 #ifdef CONFIG_RX_NOCOPY
-    /* [PLATFORM] RX zero-copy hook (CONFIG_RX_NOCOPY=1): build a custom pbuf that
-    * points to the ethernet frame in the SDIO/USB RX node buffer and hold the node
-    * reference; returns NULL on failure (the caller falls back to alloc+memcpy).
-    * Called by host lib fhost_rx.c / rwnx_utils.c, implemented by platform
-    * netif_port.c (needs lwip custom pbuf support). */
-    void  *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node);
-    /* [PLATFORM] RX zero-copy deinit: clean up the custom pbuf header pool, must be
-    * called before the node pool is freed */
-    void   aicwf_rx_zcopy_deinit(void);
+/* [FEAT] RX 零拷贝 hook (CONFIG_RX_NOCOPY=1): 建 custom pbuf 直指
+ * SDIO/USB RX node 缓冲内以太网帧并持 node 引用；失败返回 NULL（调用方回退
+ * alloc+memcpy）。由 host 库 fhost_rx.c / rwnx_utils.c 调用，platform
+ * netif_port.c 实现（需 lwip custom pbuf 支持）。 */
+void  *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node);
+/* [FEAT] RX 零拷贝反初始化: 清理 custom pbuf 头池, 需在 node 池 free 前调用 */
+void   aicwf_rx_zcopy_deinit(void);
 #endif /* CONFIG_RX_NOCOPY */
 
 /* Interface management */
@@ -68,8 +64,7 @@ void  aicwf_net_if_set_default(net_if_t net_if);
 void  aicwf_net_if_set_ip(net_if_t net_if, uint32_t ip, uint32_t mask, uint32_t gw);
 int   aicwf_net_if_get_ip(net_if_t net_if, uint32_t *ip, uint32_t *mask, uint32_t *gw);
 void  aicwf_net_if_update_mac(net_if_t net_if);
-/* recycle all pool netifs and clear the slots back to the pool, called by
- * fhost_deinit (fixes the slot leak on re-init) */
+/* 回收全部 pool netif 并将槽位清零回池, fhost_deinit 调用 (修复重初始化槽位泄漏) */
 void  aicwf_net_if_release_all(void);
 int   aicwf_net_init(void);
 void  aicwf_net_deinit(void);
@@ -89,8 +84,8 @@ bool  aicwf_net_buf_tx_free_list_is_full(void);
 
 /* Data path */
 int   aicwf_tx_eth_data_process(uint8_t *data, uint32_t len, void *msg);
-/* send on the given interface (net_if passed through from lwIP linkoutput,
- * per-vif routing in concurrent mode; NULL falls back to vif0) */
+/* 指定接口发送 (net_if 透传自 lwIP linkoutput, 并发模式 per-vif 路由;
+ * NULL 回退 vif0) */
 int   aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, void *msg);
 int   aicwf_rx_eth_data_process(uint8_t *pdata, uint16_t len, net_if_t netif,
                                 void *lwip_msg, uint8_t is_reord);
@@ -102,8 +97,8 @@ int   aicwf_net_dhcp_start_status(void);
 int   aicwf_net_dhcp_release(net_if_t net_if);
 int   aicwf_net_dhcp_address_obtained(net_if_t net_if);
 #if LWIP_DHCPS
-    void  aicwf_net_if_dhcp_server_start(net_if_t net_if);
-    void  aicwf_net_if_dhcp_server_stop(net_if_t net_if);
+void  aicwf_net_if_dhcp_server_start(net_if_t net_if);
+void  aicwf_net_if_dhcp_server_stop(net_if_t net_if);
 #endif
 
 /* DNS */
@@ -112,7 +107,7 @@ int   aicwf_net_get_dns(uint32_t *dns_server);
 
 /* TCP ACK filter */
 #ifdef CONFIG_FILTER_TCP_ACK
-    int   aicwf_tx_eth_data_no_tcpack_process(uint8_t *data, uint32_t len, void *msg);
+int   aicwf_tx_eth_data_no_tcpack_process(uint8_t *data, uint32_t len, void *msg);
 #endif
 
 /* IP config */

@@ -2,8 +2,6 @@
  * Copyright (C) 2018-2024 AICSemi Ltd.
  *
  * All Rights Reserved
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 
 #ifndef _SDIO_API_H_
@@ -23,7 +21,7 @@ void aic_sdio_rx_buf_config(struct aic_sdio_dev *sdiodev, uint32_t count);
 void aic_sdio_tx_aggr_config(struct aic_sdio_dev *sdiodev, uint32_t max_aggr_cnt);
 
 #ifdef CONFIG_SDIO_BUS_PWRCTRL
-    int aic_sdio_bus_pwrctrl_preinit(void);
+int aic_sdio_bus_pwrctrl_preinit(void);
 #endif
 void aic_sdio_host_predeinit(void);
 

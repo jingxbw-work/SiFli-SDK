@@ -364,7 +364,7 @@ t_s32 app_wlan_sta_list(sta_list *list)
 
     uint8_t index, cnt = aic_ap_get_associated_sta_cnt();
     void *sta_list = aic_ap_get_associated_sta_list();
-    struct co_list_hdr *list_hdr = co_list_pick(sta_list);
+    struct aic_co_list_hdr *list_hdr = aic_co_list_pick(sta_list);
     index = 0;
 
     list->sta_count = cnt;
@@ -372,7 +372,7 @@ t_s32 app_wlan_sta_list(sta_list *list)
     while (list_hdr != NULL)
     {
         struct aic_sta_info *sta = (struct aic_sta_info *)list_hdr;
-        list_hdr = co_list_next(list_hdr);
+        list_hdr = aic_co_list_next(list_hdr);
         list->info[index].rssi = aic_ap_get_associated_sta_rssi((uint8_t *)sta->mac_addr.array);
         list->info[index].power_mfg_status = 0;
         memcpy(list->info[index].mac_address, sta->mac_addr.array, 6);

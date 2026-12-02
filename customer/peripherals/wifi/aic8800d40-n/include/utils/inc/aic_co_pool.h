@@ -1,11 +1,9 @@
 /**
  ****************************************************************************************
  *
- * @file co_pool.h
+ * @file aic_co_pool.h
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  * @brief File Containing:
  *                         - The declaration of the structures which are involved in the
@@ -34,7 +32,7 @@
 
 /**
  ****************************************************************************************
- * @defgroup CO_POOL CO_POOL
+ * @defgroup AIC_CO_POOL AIC_CO_POOL
  * @ingroup COMMON
  * @brief  common module.
  ****************************************************************************************
@@ -58,10 +56,10 @@
  * perform a DMA transfer, the buffers are located in non-cacheable
  * memory area.
  */
-struct co_pool_hdr
+struct aic_co_pool_hdr
 {
     /// Pointer to the next descriptor in the list.
-    struct co_pool_hdr *next;
+    struct aic_co_pool_hdr *next;
     /// Pointer to the associated element residing in non-cacheable memory area.
     void *element;
 };
@@ -69,10 +67,10 @@ struct co_pool_hdr
 
 /// Structure containing the pool's information: free list pointer and remaining
 /// number of elements available.
-struct co_pool
+struct aic_co_pool
 {
     /// Pointer to the first element available in the pool.
-    struct co_pool_hdr *first_ptr;
+    struct aic_co_pool_hdr *first_ptr;
     /// Number of elements remaining available in the pool
     uint32_t freecnt;
 };
@@ -96,8 +94,8 @@ struct co_pool
  *
  ****************************************************************************************
  */
-void co_pool_init(struct co_pool *pool,
-                  struct co_pool_hdr *pool_hdr,
+void aic_co_pool_init(struct aic_co_pool *pool,
+                  struct aic_co_pool_hdr *pool_hdr,
                   void *elements,
                   uint32_t elem_size,
                   uint32_t elem_cnt);
@@ -113,7 +111,7 @@ void co_pool_init(struct co_pool *pool,
  *
  ****************************************************************************************
  */
-struct co_pool_hdr *co_pool_alloc(struct co_pool *pool,
+struct aic_co_pool_hdr *aic_co_pool_alloc(struct aic_co_pool *pool,
                                   uint32_t nbelem);
 
 /**
@@ -126,12 +124,12 @@ struct co_pool_hdr *co_pool_alloc(struct co_pool *pool,
  *
  ****************************************************************************************
  */
-void co_pool_free(struct co_pool *pool,
-                  struct co_pool_hdr *elements,
+void aic_co_pool_free(struct aic_co_pool *pool,
+                  struct aic_co_pool_hdr *elements,
                   uint32_t nbelem);
 
 
-/// @} end of group CO_POOL
+/// @} end of group AIC_CO_POOL
 /// @} end of group COMMON
 
 

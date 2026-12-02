@@ -1,11 +1,9 @@
 /**
  ****************************************************************************************
  *
- * @file co_list.h
+ * @file aic_co_list.h
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  * @brief Common list structures definitions
  *
@@ -17,7 +15,7 @@
 
 /**
  ****************************************************************************************
- * @defgroup CO_LIST CO_LIST
+ * @defgroup AIC_CO_LIST AIC_CO_LIST
  * @ingroup COMMON
  * @brief  List management.
  *
@@ -43,28 +41,27 @@
  ****************************************************************************************
  */
 /// structure of a list element header
-struct co_list_hdr
+struct aic_co_list_hdr
 {
     /// Pointer to the next element in the list
-    struct co_list_hdr *next;
+    struct aic_co_list_hdr *next;
 };
 
 /// structure of a list
-struct co_list
+struct aic_co_list
 {
     /// pointer to first element of the list
-    struct co_list_hdr *first;
+    struct aic_co_list_hdr *first;
     /// pointer to the last element
-    struct co_list_hdr *last;
+    struct aic_co_list_hdr *last;
 };
 
 ///co Doubly-linked list node
 
-typedef struct list_node_t
-{
-    struct list_node_t *prev;
-    struct list_node_t *next;
-    void *data;
+typedef struct list_node_t {
+  struct list_node_t *prev;
+  struct list_node_t *next;
+  void *data;
 } list_node_t;
 
 /*
@@ -77,7 +74,7 @@ typedef struct list_node_t
  * @param[in] list           Pointer to the list structure.
  ****************************************************************************************
  */
-void co_list_init(struct co_list *list);
+void aic_co_list_init(struct aic_co_list *list);
 
 /**
  ****************************************************************************************
@@ -90,7 +87,7 @@ void co_list_init(struct co_list *list);
  * @param[in] default_value  Pointer to the default value of each element (may be NULL)
  ****************************************************************************************
  */
-void co_list_pool_init(struct co_list *list,
+void aic_co_list_pool_init(struct aic_co_list *list,
                        void *pool,
                        size_t elmt_size,
                        uint32_t elmt_cnt,
@@ -104,8 +101,8 @@ void co_list_pool_init(struct co_list *list,
  * @param[in] list_hdr       Pointer to the header to add at the end of the list
  ****************************************************************************************
  */
-void co_list_push_back(struct co_list *list,
-                       struct co_list_hdr *list_hdr);
+void aic_co_list_push_back(struct aic_co_list *list,
+                       struct aic_co_list_hdr *list_hdr);
 
 /**
  ****************************************************************************************
@@ -115,8 +112,8 @@ void co_list_push_back(struct co_list *list,
  * @param[in] list_hdr       Pointer to the header to add at the beginning of the list
  ****************************************************************************************
  */
-void co_list_push_front(struct co_list *list,
-                        struct co_list_hdr *list_hdr);
+void aic_co_list_push_front(struct aic_co_list *list,
+                        struct aic_co_list_hdr *list_hdr);
 /**
  ****************************************************************************************
  * @brief Extract the first element of the list.
@@ -126,7 +123,7 @@ void co_list_push_front(struct co_list *list,
  * @return The pointer to the element extracted, and NULL if the list is empty.
  ****************************************************************************************
  */
-struct co_list_hdr *co_list_pop_front(struct co_list *list);
+struct aic_co_list_hdr *aic_co_list_pop_front(struct aic_co_list *list);
 
 /**
  ****************************************************************************************
@@ -135,16 +132,16 @@ struct co_list_hdr *co_list_pop_front(struct co_list *list);
  * @param[in] list           Pointer to the list structure
  * @param[in] list_hdr       Pointer to the searched element
  *
- * @return CO_EMPTY if the list is empty, CO_FAIL if the element not found in the list,
- * CO_OK else.
+ * @return AIC_CO_EMPTY if the list is empty, AIC_CO_FAIL if the element not found in the list,
+ * AIC_CO_OK else.
  ****************************************************************************************
  */
-void co_list_extract(struct co_list *list,
-                     struct co_list_hdr *list_hdr);
+void aic_co_list_extract(struct aic_co_list *list,
+                     struct aic_co_list_hdr *list_hdr);
 
 /**
  ****************************************************************************************
- * @brief Same as co_list_extract, but reports whether the element was found.
+ * @brief Same as aic_co_list_extract, but reports whether the element was found.
  *
  * The walk is bounded so that a corrupted (looped) list reports an error instead of
  * spinning forever.
@@ -156,8 +153,8 @@ void co_list_extract(struct co_list *list,
  * not in the list or list looped).
  ****************************************************************************************
  */
-int co_list_extract_ret(struct co_list *list,
-                        struct co_list_hdr *list_hdr);
+int aic_co_list_extract_ret(struct aic_co_list *list,
+                        struct aic_co_list_hdr *list_hdr);
 
 /**
  ****************************************************************************************
@@ -169,8 +166,8 @@ int co_list_extract_ret(struct co_list *list,
  * @return true if the element is found in the list, false otherwise
  ****************************************************************************************
  */
-bool co_list_find(struct co_list *list,
-                  struct co_list_hdr *list_hdr);
+bool aic_co_list_find(struct aic_co_list *list,
+                  struct aic_co_list_hdr *list_hdr);
 
 /**
  ****************************************************************************************
@@ -187,10 +184,10 @@ bool co_list_find(struct co_list *list,
  * @return              Pointer to the element found and removed (NULL otherwise).
  ****************************************************************************************
  */
-void co_list_insert(struct co_list *const list,
-                    struct co_list_hdr *const element,
-                    bool (*cmp)(struct co_list_hdr const *elementA,
-                                struct co_list_hdr const *elementB));
+void aic_co_list_insert(struct aic_co_list * const list,
+                    struct aic_co_list_hdr * const element,
+                    bool (*cmp)(struct aic_co_list_hdr const *elementA,
+                                struct aic_co_list_hdr const *elementB));
 
 /**
  ****************************************************************************************
@@ -206,9 +203,9 @@ void co_list_insert(struct co_list *const list,
  * If prev_element is not found, the provided element is not inserted
  ****************************************************************************************
  */
-void co_list_insert_after(struct co_list *const list,
-                          struct co_list_hdr *const prev_element,
-                          struct co_list_hdr *const element);
+void aic_co_list_insert_after(struct aic_co_list * const list,
+                          struct aic_co_list_hdr * const prev_element,
+                          struct aic_co_list_hdr * const element);
 
 /**
  ****************************************************************************************
@@ -224,9 +221,9 @@ void co_list_insert_after(struct co_list *const list,
  * If next_element is not found, the provided element is not inserted
  ****************************************************************************************
  */
-void co_list_insert_before(struct co_list *const list,
-                           struct co_list_hdr *const next_element,
-                           struct co_list_hdr *const element);
+void aic_co_list_insert_before(struct aic_co_list * const list,
+                           struct aic_co_list_hdr * const next_element,
+                           struct aic_co_list_hdr * const element);
 
 /**
  ****************************************************************************************
@@ -238,7 +235,7 @@ void co_list_insert_before(struct co_list *const list,
  * @param[in]  list2          Second list (will be emptied after the concatenation)
  ****************************************************************************************
  */
-void co_list_concat(struct co_list *list1, struct co_list *list2);
+void aic_co_list_concat(struct aic_co_list *list1, struct aic_co_list *list2);
 
 /**
  ****************************************************************************************
@@ -254,9 +251,9 @@ void co_list_concat(struct co_list *list1, struct co_list *list2);
  *
  ****************************************************************************************
  */
-void co_list_remove(struct co_list *list,
-                    struct co_list_hdr *prev_element,
-                    struct co_list_hdr *element);
+void aic_co_list_remove(struct aic_co_list *list,
+                    struct aic_co_list_hdr *prev_element,
+                    struct aic_co_list_hdr *element);
 
 /**
  ****************************************************************************************
@@ -267,7 +264,7 @@ void co_list_remove(struct co_list *list,
  * @return Number of elements present in the list
  ****************************************************************************************
  */
-uint16_t co_list_size(struct co_list *list);
+uint16_t aic_co_list_size(struct aic_co_list *list);
 
 /**
  ****************************************************************************************
@@ -278,7 +275,7 @@ uint16_t co_list_size(struct co_list *list);
  * @return true if the list is empty, false else otherwise.
  ****************************************************************************************
  */
-__STATIC_INLINE bool co_list_is_empty(const struct co_list *const list)
+__STATIC_INLINE bool aic_co_list_is_empty(const struct aic_co_list *const list)
 {
     bool listempty;
     listempty = (list->first == NULL);
@@ -294,7 +291,7 @@ __STATIC_INLINE bool co_list_is_empty(const struct co_list *const list)
  * @return The number of elements in the list.
  ****************************************************************************************
  */
-uint32_t co_list_cnt(const struct co_list *const list);
+uint32_t aic_co_list_cnt(const struct aic_co_list *const list);
 
 /**
  ****************************************************************************************
@@ -305,9 +302,9 @@ uint32_t co_list_cnt(const struct co_list *const list);
  * @return First element address. Returns NULL pointer if the list is empty.
  ****************************************************************************************
  */
-__STATIC_INLINE struct co_list_hdr *co_list_pick(const struct co_list *const list)
+__STATIC_INLINE struct aic_co_list_hdr *aic_co_list_pick(const struct aic_co_list *const list)
 {
-    return (list->first);
+    return(list->first);
 }
 
 /**
@@ -319,9 +316,9 @@ __STATIC_INLINE struct co_list_hdr *co_list_pick(const struct co_list *const lis
  * @return Last element address. Returns invalid value if the list is empty.
  ****************************************************************************************
  */
-__STATIC_INLINE struct co_list_hdr *co_list_pick_last(const struct co_list *const list)
+__STATIC_INLINE struct aic_co_list_hdr *aic_co_list_pick_last(const struct aic_co_list *const list)
 {
-    return (list->last);
+    return(list->last);
 }
 
 /**
@@ -333,9 +330,9 @@ __STATIC_INLINE struct co_list_hdr *co_list_pick_last(const struct co_list *cons
  * @return The pointer to the next element.
  ****************************************************************************************
  */
-__STATIC_INLINE struct co_list_hdr *co_list_next(const struct co_list_hdr *const list_hdr)
+__STATIC_INLINE struct aic_co_list_hdr *aic_co_list_next(const struct aic_co_list_hdr *const list_hdr)
 {
-    return (list_hdr->next);
+    return(list_hdr->next);
 }
 
 
@@ -349,7 +346,7 @@ __STATIC_INLINE struct co_list_hdr *co_list_next(const struct co_list_hdr *const
  *
  ****************************************************************************************
  */
-void co_dl_list_init(list_node_t *list);
+void aic_co_dl_list_init(list_node_t* list);
 /**
  ****************************************************************************************
  * @brief * Doubly-linked list insert node in Tail .
@@ -358,7 +355,7 @@ void co_dl_list_init(list_node_t *list);
  *
  ****************************************************************************************
  */
-void co_dl_list_insert_tail(list_node_t *list, list_node_t *node);
+void aic_co_dl_list_insert_tail(list_node_t* list, list_node_t* node);
 /**
  ****************************************************************************************
  * @brief * Doubly-linked list insert node in Head .
@@ -367,7 +364,7 @@ void co_dl_list_insert_tail(list_node_t *list, list_node_t *node);
  *
  ****************************************************************************************
  */
-void co_dl_list_insert_head(list_node_t *list, list_node_t *node);
+void aic_co_dl_list_insert_head(list_node_t* list, list_node_t* node);
 /**
  ****************************************************************************************
  * @brief * remove current Node form a Doubly-linked list .
@@ -376,7 +373,7 @@ void co_dl_list_insert_head(list_node_t *list, list_node_t *node);
  *
  ****************************************************************************************
  */
-void co_dl_list_remove_node(list_node_t *node);
+void aic_co_dl_list_remove_node(list_node_t* node);
 /**
  ****************************************************************************************
  * @brief * remove current Node form a Doubly-linked list ,and return next Node's ptr .
@@ -386,7 +383,7 @@ void co_dl_list_remove_node(list_node_t *node);
  * @return  Node which is next after removed Node.
  ****************************************************************************************
  */
-list_node_t *co_dl_list_remove_node_and_get_next(list_node_t *node);
+list_node_t* aic_co_dl_list_remove_node_and_get_next(list_node_t* node);
 /**
  ****************************************************************************************
  * @brief * Get and remove Node form the Head of a Doubly-linked list .
@@ -396,7 +393,7 @@ list_node_t *co_dl_list_remove_node_and_get_next(list_node_t *node);
  * @return Head of a Doubly-linked list
  ****************************************************************************************
  */
-list_node_t *co_dl_list_remove_list_head(list_node_t *list);
+list_node_t* aic_co_dl_list_remove_list_head(list_node_t* list);
 /**
  ****************************************************************************************
  * @brief * Doubly-linked list is Empty .
@@ -406,6 +403,6 @@ list_node_t *co_dl_list_remove_list_head(list_node_t *list);
  * @return true: empty  false: not empty
  ****************************************************************************************
  */
-bool co_dl_list_is_empty(list_node_t *list);
+bool aic_co_dl_list_is_empty(list_node_t* list);
 
 #endif // _CO_LIST_H_

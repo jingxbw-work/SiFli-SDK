@@ -70,26 +70,26 @@ aic_userconfig_info_t aic_userconfig_info =
     },
     //8800D40D80 userconfig
 #if defined(CONFIG_AIC8800D80N)
-    .txpwr_lvl_v3 = {  // D80N: matches Linux aic_userconfig_8800d80n.txt
+    .txpwr_lvl_v3 = {  // D80N/D40-N: capped at 15 dBm for 600mA PMIC + rf_cal_cfg bypass 13~15
         .enable             = 1,
         .pwrlvl_11b_11ag_2g4 =
         //1M,   2M,   5M5,  11M,  6M,   9M,   12M,  18M,  24M,  36M,  48M,  54M
-        { 20,   20,   20,   20,   20,   20,   20,   20,   19,   19,   18,   18},
+        { 15,   15,   15,   15,   15,   15,   15,   15,   15,   15,   14,   14},
         .pwrlvl_11n_11ac_2g4 =
         //MCS0, MCS1, MCS2, MCS3, MCS4, MCS5, MCS6, MCS7, MCS8, MCS9
-        { 18,   18,   18,   18,   16,   16,   16,   16,   15,   15},
+        { 15,   15,   15,   15,   14,   14,   14,   14,   13,   13},
         .pwrlvl_11ax_2g4 =
         //MCS0, MCS1, MCS2, MCS3, MCS4, MCS5, MCS6, MCS7, MCS8, MCS9, MCS10,MCS11
-        { 18,   18,   18,   17,   17,   17,   17,   16,   16,   16,   15,   14},
+        { 15,   15,   15,   15,   14,   14,   14,   14,   13,   13,   12,   12},
         .pwrlvl_11a_5g =
         //NA,   NA,   NA,   NA,   6M,   9M,   12M,  18M,  24M,  36M,  48M,  54M
-        { 0x80, 0x80, 0x80, 0x80, 18,   17,   17,   17,   17,   17,   17,   16},
+        { 0x80, 0x80, 0x80, 0x80, 15,   15,   15,   15,   15,   15,   15,   14},
         .pwrlvl_11n_11ac_5g =
         //MCS0, MCS1, MCS2, MCS3, MCS4, MCS5, MCS6, MCS7, MCS8, MCS9
-        { 18,   18,   18,   17,   17,   17,   16,   15,   14,   14},
+        { 15,   15,   15,   15,   14,   14,   14,   13,   12,   12},
         .pwrlvl_11ax_5g =
         //MCS0, MCS1, MCS2, MCS3, MCS4, MCS5, MCS6, MCS7, MCS8, MCS9, MCS10,MCS11
-        { 18,   18,   18,   17,   17,   17,   16,   15,   13,   13,   13,   13},
+        { 15,   15,   15,   15,   14,   14,   14,   13,   12,   12,   11,   11},
     },
 #else
     .txpwr_lvl_v3 = {
@@ -204,6 +204,67 @@ aic_userconfig_info_t aic_userconfig_info =
         .xtal_cap      = 24,
         .xtal_cap_fine = 31,
     },
+};
+
+/* WiFi settings patch table (applied to chip SRAM g_wifi_settings before D80N CALIB) */
+#if defined(CONFIG_AIC8800D80) || defined(CONFIG_AIC8800D80N)
+const uint8_t aic_wifi_patch_enable = 1;
+const aic_wifi_patch_entry_t aic_wifi_patch_tbl[] = {
+    {0x01c, 30000},  /* scan_active_duration, 30ms */
+    {0x020, 100000}, /* scan_passive_duration, 100ms */
+#if defined(CONFIG_AIC8800D80N)
+    /* user_ext_flags: bit0=USER_PWROFST_COVER_CALIB_FLAG | bit8=USER_PWR_CAL_DISABLE_FLAG
+     * Skips pwr_cal sweep (27 pulses up to 0.91A/0.99A on U02C) while keeping DPD/LOF/DC/IQ/IPA. */
+    {0x017c, 0x00000101},
+    /* Verified on U02C/gefb5b4e (ws_orig base=0x00110178):
+     *   0x0198..0x01A4 = 0xFFFFFFFF, 0x01A8 = 0x0001FFFF (0x01AA=0x01 preserved!)
+     * Bypass analog gain steps 10~15 during DPD/LOF calib (0x03FF / 0x03):
+     *   2.4G: keeps grp1={3,7,9} (0x0288), grp2={9} (0x0200), LOF={9}; cuts step 11 (955mA/780mA).
+     *   5G  : keeps grp0/2={8} (0x0100), grp1={4,8} (0x0110), LOF={8}; cuts steps 10/12/13. */
+    {0x0198, 0x03FF03FF},
+    {0x019C, 0x03FF03FF},
+    {0x01A0, 0x03FF03FF},
+    {0x01A4, 0x03030303},
+    {0x01A8, 0x00010303},
+#endif
+#if defined(CONFIG_AIC8800D80N_U02C)
+    /* U02C (gefb5b4e): ROM WFCalib does not apply rf_cal_cfg (0x0198..0x01A8)
+     * onto dpd_bitmask_tbl[7][3] at SRAM 0x00124E14 (copied by cinit in Stage 1,
+     * stride 0x4F0, ws_base=0x00110178). Patch 0x00124E14 directly (&= 0xF03F03FF,
+     * keep analog steps 0~9, bypass steps 10~15 for both 2.4G and 5G). */
+#define U02C_DPD_OFF(ch, grp) ((0x00124E14U + (ch) * 0x4F0U + (grp) * 4U) - 0x00110178U)
+    /* 2.4 GHz (ch[0]): grp1 0x82A32A88->0x80230288, grp2 0x80A30A00->0x80230200 */
+    {U02C_DPD_OFF(0, 1), 0x80230288},
+    {U02C_DPD_OFF(0, 2), 0x80230200},
+    /* 5 GHz (ch[1..6]): grp0/2 0x83133500->0x80130100, grp1 0x81531510->0x80130110 */
+    {U02C_DPD_OFF(1, 0), 0x80130100}, {U02C_DPD_OFF(1, 1), 0x80130110}, {U02C_DPD_OFF(1, 2), 0x80130100},
+    {U02C_DPD_OFF(2, 0), 0x80130100}, {U02C_DPD_OFF(2, 1), 0x80130110}, {U02C_DPD_OFF(2, 2), 0x80130100},
+    {U02C_DPD_OFF(3, 0), 0x80130100}, {U02C_DPD_OFF(3, 1), 0x80130110}, {U02C_DPD_OFF(3, 2), 0x80130100},
+    {U02C_DPD_OFF(4, 0), 0x80130100}, {U02C_DPD_OFF(4, 1), 0x80130110}, {U02C_DPD_OFF(4, 2), 0x80130100},
+    {U02C_DPD_OFF(5, 0), 0x80130100}, {U02C_DPD_OFF(5, 1), 0x80130110}, {U02C_DPD_OFF(5, 2), 0x80130100},
+    {U02C_DPD_OFF(6, 0), 0x80130100}, {U02C_DPD_OFF(6, 1), 0x80130110}, {U02C_DPD_OFF(6, 2), 0x80130100},
+#undef U02C_DPD_OFF
+#endif
+};
+#else
+const uint8_t aic_wifi_patch_enable = 0;
+const aic_wifi_patch_entry_t aic_wifi_patch_tbl[] = {
+    {0x000, 0},
+};
+#endif
+
+const uint32_t aic_wifi_patch_tbl_num =
+    sizeof(aic_wifi_patch_tbl) / sizeof(aic_wifi_patch_tbl[0]);
+
+/* DL-N defaults required by unified host library */
+#include "aic_dln_config.h"
+const struct aic_dln_rf_config aic_dln_rf = {
+    .level_enable = 1,
+    .legacy = {18,18,18,18,18,18,18,18,16,16,15,15},
+    .ht = {18,18,18,18,16,16,15,15,14,14},
+    .he = {18,18,18,18,16,16,15,15,14,14,13,13},
+    .adjustment_enable = 0,
+    .offset_enable = 0,
 };
 
 //bt param config

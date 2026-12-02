@@ -133,6 +133,16 @@ typedef struct
 extern aic_nvram_info_t aic_nvram_info;
 extern aic_userconfig_info_t aic_userconfig_info;
 
+typedef struct
+{
+    uint32_t offset;
+    uint32_t value;
+} aic_wifi_patch_entry_t;
+
+extern const uint8_t aic_wifi_patch_enable;
+extern const aic_wifi_patch_entry_t aic_wifi_patch_tbl[];
+extern const uint32_t aic_wifi_patch_tbl_num;
+
 enum aicbtu_btport_type
 {
     AICBTU_BTPORT_NULL,

@@ -3,8 +3,6 @@
  *
  * All Rights Reserved
  *
- * SPDX-License-Identifier: Apache-2.0
- *
  * RTOS port header: ops-dispatch macros for host/platform code.
  */
 
@@ -12,7 +10,7 @@
 #define RTOS_AL_H_
 
 #include "aic_porting_types.h"
-#include "co_list.h"
+#include "aic_co_list.h"
 #include <errno.h>
 
 /* ============================================================
@@ -24,30 +22,29 @@
 /// RTOS tick type
 typedef uint32_t rtos_tick_type;
 /// RTOS task handle
-typedef void *rtos_task_handle;
+typedef void * rtos_task_handle;
 /// RTOS priority
 typedef int rtos_prio;
 /// RTOS task function
 typedef void (*rtos_task_fct)(void *);
 /// RTOS queue
-typedef void *rtos_queue;
+typedef void * rtos_queue;
 /// RTOS semaphore
-typedef void *rtos_semaphore;
+typedef void * rtos_semaphore;
 /// RTOS mutex
-typedef void *rtos_mutex;
+typedef void * rtos_mutex;
 /// RTOS event group
-typedef void *rtos_event_group;
+typedef void * rtos_event_group;
 /// RTOS scheduler state
 typedef int rtos_sched_state;
 /// RTOS timer
-typedef void *rtos_timer;
+typedef void * rtos_timer;
 /// RTOS timer status
 typedef int rtos_timer_status;
 /// RTOS timer function
 typedef void (*rtos_timer_fct)(void *arg);
 
-enum aic_task_id
-{
+enum aic_task_id {
     CONTROL_TASK          = 1,
     SUPPLICANT_TASK       = 2,
     SDIO_DATRX_TASK       = 3,
@@ -60,8 +57,7 @@ enum aic_task_id
     RWNX_APM_TASK         = 10,
 };
 
-enum time_origin_t
-{
+enum time_origin_t {
     SINCE_BOOT,
     SINCE_EPOCH,
 };
@@ -71,13 +67,12 @@ enum time_origin_t
 #define RTOS_DEL_NO_WAIT    1
 
 #if RTOS_INFO_SHORT
-    #define OS_RES_NAME_MAX     7
+#define OS_RES_NAME_MAX     7
 #else
-    #define OS_RES_NAME_MAX     15
+#define OS_RES_NAME_MAX     15
 #endif
 
-typedef enum
-{
+typedef enum {
     RES_TYPE_TIME,
     RES_TYPE_TASK,
     RES_TYPE_SEM,
@@ -90,13 +85,12 @@ typedef enum
     RES_TYPE_MAX
 } RES_TYPE;
 
-typedef struct
-{
+typedef struct {
     void *ref;
     uintptr_t para0;
     uintptr_t para1;
     uint32_t type;
-    char name[OS_RES_NAME_MAX + 1];
+    char name[OS_RES_NAME_MAX+1];
 } OsResSt;
 
 #endif /* _AIC_OSAL_TYPES_DEFINED_ */
@@ -104,10 +98,10 @@ typedef struct
 /* ============================================================
  * Common macros
  * ============================================================ */
-#define AIC_RTOS_WAIT_FOREVEVR      -1
+#define AIC_RTOS_WAIT_FOREVER      -1
 #define AIC_RTOS_CREATE_FAILED      121 /* EREMOTEIO */
 #ifndef EREMOTEIO
-    #define EREMOTEIO                   121
+#define EREMOTEIO                   121
 #endif
 
 /*
@@ -125,11 +119,9 @@ typedef struct
 #define AIC_RTOS_MUTEX_SUSP         2
 #define AIC_RTOS_QUEUE_EMPTY        1
 #define AIC_RTOS_QUEUE_ERROR        1
-/* Note: AIC_RTOS_COMPLETED / AIC_RTOS_TERMINATED are early abstract state
- * constants; the RTOS ports now compare the native state directly
- * (FreeRTOS eTaskState / RT-Thread RT_THREAD_*), and they are no longer
- * referenced in the baseline; kept only for compatibility with platform
- * implementations still using them, do not use in new code. */
+/* 注: AIC_RTOS_COMPLETED / AIC_RTOS_TERMINATED 为早期抽象状态常量, 各 RTOS 端口
+ * 实现已改为直接比较本 RTOS 原生状态 (FreeRTOS eTaskState / RT-Thread RT_THREAD_*),
+ * 基准内已无引用; 保留仅为兼容在用的平台实现, 新代码勿用。 */
 #define AIC_RTOS_COMPLETED          3
 #define AIC_RTOS_TERMINATED         4
 
@@ -139,9 +131,8 @@ typedef struct
 #define RTOS_TASK_NULL             NULL
 
 /* OsResList */
-typedef struct
-{
-    struct co_list_hdr hdr;
+typedef struct {
+    struct aic_co_list_hdr hdr;
     OsResSt res;
 } OsResList;
 
@@ -230,12 +221,9 @@ int  aicwf_rtos_mutex_lock(rtos_mutex mutex, int timeout);
 int  aicwf_rtos_mutex_unlock(rtos_mutex mutex);
 
 /* ---- RTOS critical section (ISR-safe) ----
- * Short critical section protecting queues shared between USB URB complete(ISR)
- * and tasks.
- * The returned level is the CPU interrupt mask before entry; pass it back as-is
- * on exit.
- * The implementation must be safe in both task and ISR context
- * (FreeRTOS: taskENTER_CRITICAL_FROM_ISR). */
+ * 供 USB URB complete(ISR) 与 task 共享队列的短临界区保护。
+ * 返回的 level 为进入临界区前的 CPU 中断掩码, 退出时原样传回。
+ * 实现需在 task 与 ISR 上下文均安全 (FreeRTOS: taskENTER_CRITICAL_FROM_ISR)。 */
 uint32_t aicwf_rtos_critical_enter(void);
 void     aicwf_rtos_critical_exit(uint32_t level);
 
@@ -244,21 +232,25 @@ int  aicwf_rtos_event_group_create(rtos_event_group *event_group);
 void aicwf_rtos_event_group_delete(rtos_event_group event_group);
 uint32_t aicwf_rtos_event_group_get_bits(rtos_event_group event_group, bool isr);
 uint32_t aicwf_rtos_event_group_wait_bits(rtos_event_group event_group, uint32_t val,
-        bool clear_on_exit, bool wait_all_bits, int timeout);
+                                          bool clear_on_exit, bool wait_all_bits, int timeout);
 uint32_t aicwf_rtos_event_group_set_bits(rtos_event_group event_group, uint32_t val, bool isr);
 
 /* ---- Resource tracking (optional, platform may provide empty stubs) ---- */
 void aicwf_rtos_mem_cur_cnt(uint32_t *mtot, uint32_t *ftot, uint32_t *rtot);
 /**
- * @brief Get the task status
+ * @brief 获取任务状态
  *
- * **Return value semantics: must be the native status value of this RTOS**; the
- * callers (aicwf_rtos_wait_task_suspend* etc.) compare it with the status
- * constants of this RTOS -- FreeRTOS: eRunning/eReady/eBlocked/eSuspended/
- * eDeleted (task.h); RT-Thread: RT_THREAD_* (see rtos_rtt.c).
- * Do NOT map it to the AIC_RTOS_* abstract constants: the values do not
- * correspond and would be misjudged (eBlocked=2 on FreeRTOS was once taken as
- * "runnable", which hung ap stop, see fd13c86).
+ * **返回值语义: 必须是本 RTOS 的原生状态值**, 调用方 (aicwf_rtos_wait_task_suspend*
+ * 等) 用本 RTOS 的状态常量比较 —— FreeRTOS: eRunning/eReady/eBlocked/eSuspended/
+ * eDeleted (task.h); RT-Thread: RT_THREAD_* (见 rtos_rtt.c)。
+ * 禁止映射为 AIC_RTOS_* 抽象常量: 二者数值不对应, 会误判 (FreeRTOS 上 eBlocked=2
+ * 曾被当作"可运行"导致 ap stop 卡死, 见 fd13c86)。
+ *
+ * **NULL 句柄契约**: `ref == NULL` 时必须返回"已删除/已关闭"类状态
+ * (FreeRTOS eDeleted / RT-Thread RT_THREAD_CLOSE / Zephyr AIC_Z_THREAD_DEAD),
+ * 不得解引用、也不得回落成"当前任务可运行"——后者会让 wait_task_suspend*
+ * 在"未 init / 重复 deinit"的调用上自己等自己死循环 (FreeRTOS 的
+ * eTaskGetState(NULL) 即此行为)。
  */
 uint32_t aicwf_rtos_get_task_status(rtos_task_handle ref);
 uint32_t aicwf_rtos_wait_task_suspend(rtos_task_handle ref);

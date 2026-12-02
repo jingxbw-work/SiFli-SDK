@@ -3,8 +3,6 @@
  *
  * All Rights Reserved
  *
- * SPDX-License-Identifier: Apache-2.0
- *
  * WiFi shared type definitions (no ops dispatch).
  */
 
@@ -29,5 +27,16 @@ struct aic_wifi_dev
 };
 
 extern struct aic_wifi_dev aicwf_wifi_dev;
+
+/* ---- WiFi 事件总线 / 模式同步公开接口 (platform/wifi/wifi_port.c 实现) ---- */
+/* host→platform 事件回调出口: 驱动初始化时经 host 公开 API
+ * aic_wifi_event_register() 注册进 host 库, host 内部异步事件经此进入
+ * platform, 再转发到 aic_wifi_ext_event_register 注册的扩展回调。 */
+void aic_wifi_event_callback(AIC_WIFI_EVENT enEvent, aic_wifi_event_data *enData);
+/* 注册通用事件扩展回调 (rt_wlan / zephyr 等桥接层消费全量事件)。 */
+void aic_wifi_ext_event_register(aic_wifi_event_cb cb);
+/* 同步 platform/driver 两级模式, STA + AP 时切换为 APSTA。 */
+int wifi_switch_mode(AIC_WIFI_MODE mode);
+void wifi_set_mode(AIC_WIFI_MODE mode);
 
 #endif /* _WIFI_PORT_H_ */

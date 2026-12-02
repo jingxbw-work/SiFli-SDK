@@ -1,13 +1,11 @@
 /**
  ****************************************************************************************
  *
- * @file co_math.h
+ * @file aic_co_math.h
  *
  * @brief Common optimized math functions
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  ****************************************************************************************
  */
@@ -17,7 +15,7 @@
 
 /**
  *****************************************************************************************
- * @defgroup CO_MATH CO_MATH
+ * @defgroup AIC_CO_MATH AIC_CO_MATH
  * @ingroup COMMON
  * @brief  Optimized math functions and other computations.
  * @{
@@ -46,7 +44,7 @@
  * will be resolved by the compiler upon assignment to an l-value.
  ****************************************************************************************
  */
-#define CO_BIT(pos) (1UL<<(pos))
+#define AIC_CO_BIT(pos) (1UL<<(pos))
 
 /**
  ****************************************************************************************
@@ -55,7 +53,7 @@
  * @return Value aligned.
  ****************************************************************************************
  */
-#define CO_ALIGN4_HI(val) (((val)+3)&~3)
+#define AIC_CO_ALIGN4_HI(val) (((val)+3)&~3)
 
 /**
  ****************************************************************************************
@@ -68,7 +66,7 @@
  * @return Value   aligned.
  ****************************************************************************************
  */
-#define CO_ALIGNx_HI(val, x) (((val)+((x)-1))&~((x)-1))
+#define AIC_CO_ALIGNx_HI(val, x) (((val)+((x)-1))&~((x)-1))
 
 /**
  ****************************************************************************************
@@ -77,7 +75,7 @@
  * @return Value aligned.
  ****************************************************************************************
  */
-#define CO_ALIGN4_LO(val) ((val)&~3)
+#define AIC_CO_ALIGN4_LO(val) ((val)&~3)
 
 /**
  ****************************************************************************************
@@ -86,7 +84,7 @@
  * @return Value aligned.
  ****************************************************************************************
  */
-#define CO_ALIGN2_HI(val) (((val)+1)&~1)
+#define AIC_CO_ALIGN2_HI(val) (((val)+1)&~1)
 
 
 /**
@@ -96,7 +94,7 @@
  * @return Value aligned.
  ****************************************************************************************
  */
-#define CO_ALIGN2_LO(val) ((val)&~1)
+#define AIC_CO_ALIGN2_LO(val) ((val)&~1)
 
 
 /*
@@ -110,7 +108,7 @@
  * @return Number of leading zeros when value is written as 32 bits.
  ****************************************************************************************
  */
-uint32_t co_clz(uint32_t val);
+uint32_t aic_co_clz(uint32_t val);
 
 /**
  ****************************************************************************************
@@ -118,7 +116,7 @@ uint32_t co_clz(uint32_t val);
  * @param[in] seed The seed number to use to generate the random sequence.
  ****************************************************************************************
  */
-__STATIC_INLINE void co_random_init(uint32_t seed)
+__STATIC_INLINE void aic_co_random_init(uint32_t seed)
 {
     srand(seed);
 }
@@ -129,7 +127,7 @@ __STATIC_INLINE void co_random_init(uint32_t seed)
  * @return Random byte value.
  ****************************************************************************************
  */
-__STATIC_INLINE uint8_t co_rand_byte(void)
+__STATIC_INLINE uint8_t aic_co_rand_byte(void)
 {
     return (uint8_t)(rand() & 0xFF);
 }
@@ -140,7 +138,7 @@ __STATIC_INLINE uint8_t co_rand_byte(void)
  * @return Random half word value.
  ****************************************************************************************
  */
-__STATIC_INLINE uint16_t co_rand_hword(void)
+__STATIC_INLINE uint16_t aic_co_rand_hword(void)
 {
     return (uint16_t)(rand() & 0xFFFF);
 }
@@ -151,7 +149,7 @@ __STATIC_INLINE uint16_t co_rand_hword(void)
  * @return Random word value.
  ****************************************************************************************
  */
-__STATIC_INLINE uint32_t co_rand_word(void)
+__STATIC_INLINE uint32_t aic_co_rand_word(void)
 {
     return (uint32_t)rand();
 }
@@ -164,7 +162,7 @@ __STATIC_INLINE uint32_t co_rand_word(void)
  * @return The smallest value between a and b
  ****************************************************************************************
  */
-__STATIC_INLINE uint32_t co_min(uint32_t a, uint32_t b)
+__STATIC_INLINE uint32_t aic_co_min(uint32_t a, uint32_t b)
 {
     return a < b ? a : b;
 }
@@ -177,7 +175,7 @@ __STATIC_INLINE uint32_t co_min(uint32_t a, uint32_t b)
  * @return The greatest value between a and b
  ****************************************************************************************
  */
-__STATIC_INLINE uint32_t co_max(uint32_t a, uint32_t b)
+__STATIC_INLINE uint32_t aic_co_max(uint32_t a, uint32_t b)
 {
     return a > b ? a : b;
 }
@@ -189,9 +187,9 @@ __STATIC_INLINE uint32_t co_max(uint32_t a, uint32_t b)
  * @return The absolute value of val.
  ****************************************************************************************
  */
-__STATIC_INLINE int co_abs(int val)
+__STATIC_INLINE int aic_co_abs(int val)
 {
-    return val < 0 ? val * (-1) : val;
+    return val < 0 ? val*(-1) : val;
 }
 
 /**
@@ -206,10 +204,10 @@ __STATIC_INLINE int co_abs(int val)
  * @return The CRC computed on the buffer.
  ****************************************************************************************
  */
-uint32_t co_crc32(uint32_t addr, uint32_t len, uint32_t crc);
+uint32_t aic_co_crc32(uint32_t addr, uint32_t len, uint32_t crc);
 
-uint8_t co_crc8(uint8_t *pdata, uint32_t len, uint8_t crc);
+uint8_t aic_co_crc8(uint8_t *pdata, uint32_t len, uint8_t crc);
 
-/// @} CO_MATH
+/// @} AIC_CO_MATH
 
 #endif // _CO_MATH_H_

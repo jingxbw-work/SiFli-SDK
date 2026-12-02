@@ -36,7 +36,7 @@ static uint32_t rtos_free_cnt = 0;
 static uint32_t rtos_remain_cnt = 0;
 
 static rtos_mutex rtos_mutexRef = NULL;
-struct co_list res_list[RES_TYPE_MAX] = {NULL, NULL};
+struct aic_co_list res_list[RES_TYPE_MAX] = {NULL, NULL};
 
 static uint32_t rtos_res_time_cnt = 0;
 
@@ -191,7 +191,7 @@ OsResList *aicwf_rtos_res_list_push(OsResSt *res)
         p->res.para0 = rtos_res_time_cnt++;
     }
 
-    co_list_push_back(&res_list[res->type], &(p->hdr));
+    aic_co_list_push_back(&res_list[res->type], &(p->hdr));
 
     aicwf_rtos_res_mutex_unlock();
 
@@ -211,11 +211,11 @@ void aicwf_rtos_res_list_release(void *ref, uint16_t type)
     uint8_t rtype = type & 0xff;
     uint8_t rpara = (type >> 8) & 0xff;
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[rtype];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -230,7 +230,7 @@ void aicwf_rtos_res_list_release(void *ref, uint16_t type)
         {
             break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 
     if (pRes != NULL)
@@ -241,7 +241,7 @@ void aicwf_rtos_res_list_release(void *ref, uint16_t type)
                 rtos_res_time_cnt--;
         }
         aicwf_rtos_del_by_type(&(pRes->res));
-        co_list_extract(plist, &(pRes->hdr));
+        aic_co_list_extract(plist, &(pRes->hdr));
         free(pRes);
         aicwf_OsMemCal(0, sizeof(OsResList));
     }
@@ -262,7 +262,7 @@ void aicwf_rtos_res_list_release(void *ref, uint16_t type)
 void aicwf_rtos_res_release_all(void)
 {
     OsResList *pRes, *pres1;
-    struct co_list *plist;
+    struct aic_co_list *plist;
     int i = 0;
 
     aicwf_rtos_res_mutex_lock();
@@ -270,7 +270,7 @@ void aicwf_rtos_res_release_all(void)
     for (i = 0; i < RES_TYPE_MAX; i++)
     {
         plist = &res_list[i];
-        pRes = (OsResList *)co_list_pick(plist);
+        pRes = (OsResList *)aic_co_list_pick(plist);
 
         while (pRes)
         {
@@ -278,12 +278,12 @@ void aicwf_rtos_res_release_all(void)
                          pRes->res.type, pRes->res.name, pRes->res.ref, aicwf_rtos_get_current_task());
             aicwf_rtos_del_by_type(&pRes->res);
             pres1 = pRes;
-            pRes = (OsResList *)co_list_next(&(pRes->hdr));
+            pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
             free((void *)pres1);
             aicwf_OsMemCal(0, sizeof(OsResList));
         }
 
-        co_list_init(plist);
+        aic_co_list_init(plist);
     }
 
     aicwf_rtos_res_mutex_unlock();
@@ -310,11 +310,11 @@ void aicwf_rtos_res_list_rellist(void *ref, uint16_t type)
     uint8_t rtype = type & 0x00ff;
     uint8_t rpara = (type >> 8) & 0xff;
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[rtype];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -329,7 +329,7 @@ void aicwf_rtos_res_list_rellist(void *ref, uint16_t type)
         {
             break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 
 
@@ -338,7 +338,7 @@ void aicwf_rtos_res_list_rellist(void *ref, uint16_t type)
         if (rtype == RES_TYPE_SOCKET)
             DBG_OSAL_INF("[rtos]del list:type[%d]:%-16s, %x, taskhdl=%#8x\n",
                          pRes->res.type, pRes->res.name, pRes->res.ref, aicwf_rtos_get_current_task());
-        co_list_extract(plist, &(pRes->hdr));
+        aic_co_list_extract(plist, &(pRes->hdr));
         aicwf_OsMemCal(0, sizeof(OsResList));
         free(pRes);
     }
@@ -359,11 +359,11 @@ OsResSt   *aicwf_rtos_res_find_res(void *ref, uint16_t type)
     uint8_t rtype = type & 0xff;
     uint8_t rpara = (type >> 8) & 0xff;
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[rtype];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -378,7 +378,7 @@ OsResSt   *aicwf_rtos_res_find_res(void *ref, uint16_t type)
         {
             break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 
     aicwf_rtos_res_mutex_unlock();
@@ -399,11 +399,11 @@ static OsResSt   *__aicwf_rtos_res_find_res_by_para(uint16_t type, uintptr_t par
     uint8_t rtype = type & 0xff;
     uint8_t rpara = (type >> 8) & 0xff;
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[rtype];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -419,7 +419,7 @@ static OsResSt   *__aicwf_rtos_res_find_res_by_para(uint16_t type, uintptr_t par
             if (pRes->res.para1 == para)
                 break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 
     aicwf_rtos_res_mutex_unlock();
@@ -444,7 +444,7 @@ void aicwf_rtos_res_list_info_show(void)
 {
 #ifdef CONFIG_RTOS_RESLIST
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
     int i = 0;
 
     aicwf_rtos_res_mutex_lock();
@@ -452,13 +452,13 @@ void aicwf_rtos_res_list_info_show(void)
     for (i = 0; i < RES_TYPE_MAX; i++)
     {
         plist = &res_list[i];
-        pRes = (OsResList *)co_list_pick(plist);
+        pRes = (OsResList *)aic_co_list_pick(plist);
 
         while (pRes)
         {
             DBG_OSAL_VRB("[rtos]type[%d] name:%-16s, ref:%#8x para0:%#8x, para1:%#8x\n",
                          pRes->res.type, pRes->res.name, pRes->res.ref, pRes->res.para0, pRes->res.para1);
-            pRes = (OsResList *)co_list_next(&(pRes->hdr));
+            pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
         }
 
     }
@@ -466,7 +466,7 @@ void aicwf_rtos_res_list_info_show(void)
     aicwf_rtos_res_mutex_unlock();
 
     DBG_OSAL_INF("[rtos][show] rtos mem cnt:%d %d %d %d\n",
-                 co_list_cnt(&res_list[RES_TYPE_MEM]), rtos_remain_cnt, rtos_free_cnt, rtos_mem_cnt);
+                 aic_co_list_cnt(&res_list[RES_TYPE_MEM]), rtos_remain_cnt, rtos_free_cnt, rtos_mem_cnt);
 #endif
 }
 
@@ -799,10 +799,10 @@ uint32_t aicwf_rtos_socket_find(int sock)
 
 #ifdef CONFIG_RTOS_RESLIST
     OsResList *pRes;
-    struct co_list *plist = &res_list[RES_TYPE_SOCKET];
+    struct aic_co_list *plist = &res_list[RES_TYPE_SOCKET];
 
     aicwf_rtos_res_mutex_lock();
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
 
     while (pRes)
     {
@@ -811,7 +811,7 @@ uint32_t aicwf_rtos_socket_find(int sock)
             port = pRes->res.para1;
             break;
         }
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
     aicwf_rtos_res_mutex_unlock();
 #endif
@@ -826,7 +826,12 @@ uint32_t aicwf_rtos_socket_find(int sock)
  */
 uint32_t aicwf_rtos_get_task_status(rtos_task_handle ref)
 {
-    uint32_t st = ((rt_thread_t)ref)->stat;
+    uint32_t st;
+
+    if (ref == NULL)
+        return RT_THREAD_CLOSE;
+
+    st = ((rt_thread_t)ref)->stat;
 
     DBG_OSAL_INF("[rtos]%s: handle=%p st=%d\n", __func__, ref, st);
 
@@ -893,11 +898,11 @@ void aicwf_rtos_wait_all_task_suspend(void)
 {
 #ifdef CONFIG_RTOS_RESLIST
     OsResList *pRes;
-    struct co_list *plist;
+    struct aic_co_list *plist;
 
     aicwf_rtos_res_mutex_lock();
     plist = &res_list[RES_TYPE_TASK];
-    pRes = (OsResList *)co_list_pick(plist);
+    pRes = (OsResList *)aic_co_list_pick(plist);
     aicwf_rtos_res_mutex_unlock();
 
     while (pRes)
@@ -907,7 +912,7 @@ void aicwf_rtos_wait_all_task_suspend(void)
             aicwf_rtos_wait_task_suspend(pRes->res.ref);
         }
 
-        pRes = (OsResList *)co_list_next(&(pRes->hdr));
+        pRes = (OsResList *)aic_co_list_next(&(pRes->hdr));
     }
 #endif
 }

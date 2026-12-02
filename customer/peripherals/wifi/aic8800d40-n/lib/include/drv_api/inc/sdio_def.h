@@ -2,8 +2,6 @@
  * Copyright (C) 2018-2020 AICSemi Ltd.
  *
  * All Rights Reserved
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 
 #ifndef _SDIO_DEF_H_
@@ -54,9 +52,9 @@
 
 #define TXPKT_BLOCKSIZE                     512
 #ifndef CONFIG_SDIO_ADMA
-    #define MAX_AGGR_TXPKT_CNT                  28
+#define MAX_AGGR_TXPKT_CNT                  28
 #else
-    #define MAX_AGGR_TXPKT_CNT                  64
+#define MAX_AGGR_TXPKT_CNT                  64
 #endif /* CONFIG_SDIO_ADMA */
 #define TX_ALIGNMENT                        4
 #define RX_ALIGNMENT                        4
@@ -74,6 +72,8 @@
 #define SDIO_VENDOR_ID_AIC8800DC            0xc8a1
 #define SDIO_VENDOR_ID_AIC8800D80           0xc8a1
 #define SDIO_VENDOR_ID_AIC8800D80N          0xc8a1
+#define SDIO_VENDOR_ID_AIC8800DLN           0xc8a1
+#define SDIO_DEVICE_ID_AIC8800DLN           0x7081
 #define SDIO_VENDOR_ID_AIC8800D80X2         0xc8a1
 
 #define SDIO_DEVICE_ID_AIC8801              0x0145
@@ -97,8 +97,7 @@ typedef void (*sdio_adma_free)(void *pbuf);
 //-------------------------------------------------------------------
 // Driver Struct Define
 //-------------------------------------------------------------------
-struct aic_sdio_reg
-{
+struct aic_sdio_reg {
     uint8_t bytemode_len_reg;
     uint8_t intr_config_reg;
     uint8_t sleep_reg;
@@ -115,8 +114,7 @@ struct aic_sdio_reg
     uint32_t fun2_blk_size_reg;
 };
 
-struct sdio_pwrctl_s
-{
+struct sdio_pwrctl_s {
     uint32_t bus_status;
     uint32_t init_status;
     uint32_t active_duration;
@@ -128,17 +126,32 @@ struct sdio_pwrctl_s
     rtos_task_handle pwrctl_task_hdl;
 };
 
-struct aic_sdio_dev
-{
+struct aic_sdio_dev {
     /* sdio base */
     uint16_t chipid;
     struct aic_sdio_reg sdio_reg;
 
-    /* sdio buffer config (set by platform before aicwf_sdio_host_init;
-     * 0 means "use default", apply_default is called in tx_init/buf_init).
-     * rx buffer size is fixed at compile time (SDIO_RX_BUF_SIZE) */
+    /* ---- SDIO buffer 一次性配置 (平台在 aicwf_sdio_drv_register() 的
+     * memset 之后赋值; 0 = 使用驱动默认值, 由 apply_defaults 在
+     * buf_init/tx_init 中补齐)。host_init 之后再改无效 —— 缓冲已在
+     * buf_init/tx_init 中一次性申请完毕。rx 单块大小固定为 SDIO_RX_BUF_SIZE。 */
     uint32_t rx_buf_count;
     uint32_t max_aggr_txpkt_cnt;
+
+    /* ---- SDIO 数据缓冲 (平台可选静态提供; 一次性配置窗口内赋值) ----
+     * 仅承载收发数据的缓冲可由平台静态提供 (node 链表等管理结构仍由驱动
+     * 内部申请): 非 NULL 且容量足够 => 驱动直接使用, 内存属性
+     * (SRAM/PSRAM/nocache) 完全由平台决定, 驱动不做任何假设, deinit 时也不释放;
+     * 为 NULL 或容量不足 => 驱动内部 malloc/free (基准默认行为)。
+     * 容量需求 (按实际生效的 rx_buf_count / max_aggr_txpkt_cnt 计算):
+     *   rx_buf_pool_mem : rx_buf_count * SDIO_RX_BUF_SIZE + SYS_CACHE_LINE_SIZE
+     *                     (多出的一行用于内部 cache line 对齐)
+     *   tx_aggr_buf_mem : (1500+44+4) * max_aggr_txpkt_cnt + AGGR_TXPKT_ALIGN_SIZE
+     *                     (仅非 CONFIG_SDIO_ADMA 生效) */
+    uint8_t *rx_buf_pool_mem;
+    uint32_t rx_buf_pool_size;
+    uint8_t *tx_aggr_buf_mem;
+    uint32_t tx_aggr_buf_size;
 
     /* sdio buffer */
     uint8_t *aggr_buf;
@@ -160,14 +173,7 @@ struct aic_sdio_dev
     uint32_t stamp;
     int tx_aggr_counter;
 
-#ifdef CONFIG_OOB
-    uint32_t oob_enable;
-    uint32_t sdio_gpio_num;
-    rtos_semaphore sdio_oobirq_sema;
-    rtos_task_handle sdio_oobirq_hdl;
-#endif
-
-#ifdef CONFIG_SDIO_BUS_PWRCTRL
+    #ifdef CONFIG_SDIO_BUS_PWRCTRL
     uint32_t rx_cnt;
     uint32_t tx_pktcnt;
     uint32_t cmd_txstate;
@@ -175,45 +181,43 @@ struct aic_sdio_dev
     rtos_mutex rx_sema;
     rtos_mutex cmdtx_sema;
     struct sdio_pwrctl_s pwrctl;
-#endif
+    #endif
 
-#ifdef CONFIG_SDIO_ADMA
+    #ifdef CONFIG_SDIO_ADMA
     sdio_sg_list sg_list[SDIO_TX_SLIST_MAX];
     void *desc_buf[SDIO_TX_SLIST_MAX];
     uint8_t desc_free[SDIO_TX_SLIST_MAX];
     sdio_adma_free sfree;
     uint32_t aggr_segcnt;
     uint8_t fill;
-#endif
+    #endif
 
     uint32_t wr_fail;
 };
 
-struct sdio_buf_node_s
-{
-    struct co_list_hdr hdr;
+struct sdio_buf_node_s {
+    struct aic_co_list_hdr hdr;
     uint8_t *buf_raw;  // static alloced
     uint8_t *buf;      // 64B aligned, rx in-use
     uint16_t buf_len;
     uint16_t pad_len;
-#ifdef CONFIG_RX_NOCOPY
-    /* [PLATFORM] RX 零拷贝: 聚合 node 含多个子帧，数据帧经 custom pbuf 持有
+    #ifdef CONFIG_RX_NOCOPY
+    /* RX 零拷贝: 聚合 node 含多个子帧，数据帧经 custom pbuf 持有
      * 额外引用，ref 归零才回池。alloc 置 1(基础引用)，每建一个 custom pbuf +1
      */
     uint8_t ref;
-#endif /* CONFIG_RX_NOCOPY */
+    #endif /* CONFIG_RX_NOCOPY */
 };
 
-struct sdio_buf_list_s
-{
-    struct co_list list;
+struct sdio_buf_list_s {
+    struct aic_co_list list;
     rtos_mutex mutex;
     rtos_semaphore sdio_rx_node_sema;
     uint16_t free_node_cnt;
     uint16_t alloc_fail_cnt;
     uint16_t allocwait_fail_cnt;
     uint16_t unexcept_evt;
-    uint8_t *tmpbuf;
+    uint8_t* tmpbuf;
 };
 
 #endif /* _SDIO_DEF_H_ */

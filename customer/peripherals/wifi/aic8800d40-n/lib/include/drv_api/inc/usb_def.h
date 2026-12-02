@@ -3,8 +3,6 @@
  *
  * All Rights Reserved
  *
- * SPDX-License-Identifier: Apache-2.0
- *
  * USB driver definitions (Plan B stub).
  * Mirrors sdio_def.h structures for compile-time bus abstraction.
  * USB transport has no CMD52/CMD53; registers are accessed via
@@ -57,9 +55,9 @@
 
 #define USB_TXPKT_BLOCKSIZE                512
 #ifndef CONFIG_USB_ADMA
-    #define USB_MAX_AGGR_TXPKT_CNT             28
+#define USB_MAX_AGGR_TXPKT_CNT             28
 #else
-    #define USB_MAX_AGGR_TXPKT_CNT             64
+#define USB_MAX_AGGR_TXPKT_CNT             64
 #endif /* CONFIG_USB_ADMA */
 #define USB_TX_ALIGNMENT                   4
 #define USB_RX_ALIGNMENT                   4
@@ -93,8 +91,7 @@
 typedef void (*usb_adma_free)(void *pbuf);
 
 /* USB register map (mirrors aic_sdio_reg) */
-struct aic_usb_reg
-{
+struct aic_usb_reg {
     uint8_t bytemode_len_reg;
     uint8_t intr_config_reg;
     uint8_t sleep_reg;
@@ -111,8 +108,7 @@ struct aic_usb_reg
     uint32_t fun2_blk_size_reg;
 };
 
-struct usb_pwrctl_s
-{
+struct usb_pwrctl_s {
     uint32_t bus_status;
     uint32_t init_status;
     uint32_t active_duration;
@@ -125,8 +121,7 @@ struct usb_pwrctl_s
 };
 
 /* USB device struct (mirrors aic_sdio_dev) */
-struct aic_usb_dev
-{
+struct aic_usb_dev {
     /* usb base */
     uint16_t chipid;
     struct aic_usb_reg usb_reg;
@@ -151,14 +146,7 @@ struct aic_usb_dev
     uint32_t stamp;
     int tx_aggr_counter;
 
-#ifdef CONFIG_OOB
-    uint32_t oob_enable;
-    uint32_t usb_gpio_num;
-    rtos_semaphore usb_oobirq_sema;
-    rtos_task_handle usb_oobirq_hdl;
-#endif
-
-#ifdef CONFIG_USB_BUS_PWRCTRL
+#ifdef CONFIG_USB_SUPPORT
     uint32_t rx_cnt;
     uint32_t tx_pktcnt;
     uint32_t cmd_txstate;
@@ -181,29 +169,27 @@ struct aic_usb_dev
 };
 
 /* USB buffer node (mirrors sdio_buf_node_s) */
-struct usb_buf_node_s
-{
-    struct co_list_hdr hdr;
+struct usb_buf_node_s {
+    struct aic_co_list_hdr hdr;
     uint8_t *buf_raw;  // static alloced
     uint8_t *buf;      // 64B aligned, rx in-use
     uint16_t buf_len;
     uint16_t pad_len;
-#ifdef CONFIG_RX_NOCOPY
-    uint8_t ref;  /* [PLATFORM] RX 零拷贝对称实现, 与 sdio_buf_node_s.ref 同义
+    #ifdef CONFIG_RX_NOCOPY
+    uint8_t ref;  /* RX 零拷贝对称实现, 与 sdio_buf_node_s.ref 同义
                    */
-#endif /* CONFIG_RX_NOCOPY */
+    #endif /* CONFIG_RX_NOCOPY */
 };
 
-struct usb_buf_list_s
-{
-    struct co_list list;
+struct usb_buf_list_s {
+    struct aic_co_list list;
     rtos_mutex mutex;
     rtos_semaphore usb_rx_node_sema;
     uint16_t free_node_cnt;
     uint16_t alloc_fail_cnt;
     uint16_t allocwait_fail_cnt;
     uint16_t unexcept_evt;
-    uint8_t *tmpbuf;
+    uint8_t* tmpbuf;
 };
 
 #endif /* _USB_DEF_H_ */

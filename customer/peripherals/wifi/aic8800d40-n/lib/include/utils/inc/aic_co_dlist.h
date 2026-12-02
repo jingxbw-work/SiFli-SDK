@@ -1,11 +1,9 @@
 /**
  ****************************************************************************************
  *
- * @file co_dlist.h
+ * @file aic_co_dlist.h
  *
  * Copyright (C) RivieraWaves 2011-2019
- *
- * SPDX-License-Identifier: Apache-2.0
  *
  * @brief Double linked list structures definitions
  *
@@ -17,7 +15,7 @@
 
 /**
  ****************************************************************************************
- * @defgroup CO_DLIST CO_DLIST
+ * @defgroup AIC_CO_DLIST AIC_CO_DLIST
  * @ingroup COMMON
  * @brief  Double linked list management.
  *
@@ -46,30 +44,30 @@
  ****************************************************************************************
  */
 /// Double linked list element header.
-struct co_dlist_hdr
+struct aic_co_dlist_hdr
 {
     /// Next element in the double linked list (NULL if last).
-    struct co_dlist_hdr *next;
+    struct aic_co_dlist_hdr *next;
     /// Previous element in the double linked list (NULL if first).
-    struct co_dlist_hdr *prev;
+    struct aic_co_dlist_hdr *prev;
 };
 
 /// Double link list.
-struct co_dlist
+struct aic_co_dlist
 {
     /// First element.
-    struct co_dlist_hdr *first;
+    struct aic_co_dlist_hdr *first;
     /// Last element.
-    struct co_dlist_hdr *last;
+    struct aic_co_dlist_hdr *last;
     /// Number of element in the list.
     uint32_t cnt;
 
-#if NX_DLIST_DEBUG
+    #if NX_DLIST_DEBUG
     /// Maximum number of elements in the list.
     uint32_t maxcnt;
     /// Minimum number of elements in the list.
     uint32_t mincnt;
-#endif // NX_DLIST_DEBUG
+    #endif // NX_DLIST_DEBUG
 };
 
 
@@ -83,7 +81,7 @@ struct co_dlist
  * @param[in, out] list Pointer to the double linked list.
  ****************************************************************************************
  */
-void co_dlist_init(struct co_dlist *list);
+void aic_co_dlist_init(struct aic_co_dlist *list);
 
 /**
  ****************************************************************************************
@@ -93,8 +91,8 @@ void co_dlist_init(struct co_dlist *list);
  * @param[in,out] list_hdr Pointer to the element to add at the end of the list.
  ****************************************************************************************
  */
-void co_dlist_push_back(struct co_dlist *list,
-                        struct co_dlist_hdr *list_hdr);
+void aic_co_dlist_push_back(struct aic_co_dlist *list,
+                        struct aic_co_dlist_hdr *list_hdr);
 
 /**
  ****************************************************************************************
@@ -104,8 +102,8 @@ void co_dlist_push_back(struct co_dlist *list,
  * @param[in, out] list_hdr Pointer to the element to add at the beginning of the list.
  ****************************************************************************************
  */
-void co_dlist_push_front(struct co_dlist *list,
-                         struct co_dlist_hdr *list_hdr);
+void aic_co_dlist_push_front(struct aic_co_dlist *list,
+                         struct aic_co_dlist_hdr *list_hdr);
 
 /**
  ****************************************************************************************
@@ -116,7 +114,7 @@ void co_dlist_push_front(struct co_dlist *list,
  * @return The pointer to the element extracted, and NULL if the list is empty.
  ****************************************************************************************
  */
-struct co_dlist_hdr *co_dlist_pop_front(struct co_dlist *list);
+struct aic_co_dlist_hdr* aic_co_dlist_pop_front(struct aic_co_dlist *list);
 
 /**
  ****************************************************************************************
@@ -126,8 +124,8 @@ struct co_dlist_hdr *co_dlist_pop_front(struct co_dlist *list);
  * @param[in]      list_hdr Pointer to the searched element.
  ****************************************************************************************
  */
-void co_dlist_extract(struct co_dlist *list,
-                      struct co_dlist_hdr const *list_hdr);
+void aic_co_dlist_extract(struct aic_co_dlist *list,
+                      struct aic_co_dlist_hdr const *list_hdr);
 
 /**
  ****************************************************************************************
@@ -138,7 +136,7 @@ void co_dlist_extract(struct co_dlist *list,
  * @return true if the list is empty, false else otherwise.
  ****************************************************************************************
  */
-__INLINE bool co_dlist_is_empty(struct co_dlist const *list)
+__INLINE bool aic_co_dlist_is_empty(struct aic_co_dlist const * list)
 {
     bool listempty;
     listempty = (list->first == NULL);
@@ -154,9 +152,9 @@ __INLINE bool co_dlist_is_empty(struct co_dlist const *list)
  * @return The number of elements in the list.
  ****************************************************************************************
  */
-__INLINE uint32_t co_dlist_cnt(struct co_dlist const *list)
+__INLINE uint32_t aic_co_dlist_cnt(struct aic_co_dlist const * list)
 {
-    return (list->cnt);
+    return(list->cnt);
 }
 
 /**
@@ -168,9 +166,9 @@ __INLINE uint32_t co_dlist_cnt(struct co_dlist const *list)
  * @return First element address. Returns NULL pointer if the list is empty.
  ****************************************************************************************
  */
-__INLINE struct co_dlist_hdr *co_dlist_pick(struct co_dlist const *list)
+__INLINE struct aic_co_dlist_hdr *aic_co_dlist_pick(struct aic_co_dlist const * list)
 {
-    return (list->first);
+    return(list->first);
 }
 
 
@@ -183,9 +181,9 @@ __INLINE struct co_dlist_hdr *co_dlist_pick(struct co_dlist const *list)
  * @return The pointer to the next element.
  ****************************************************************************************
  */
-__INLINE struct co_dlist_hdr *co_dlist_next(struct co_dlist_hdr const *list_hdr)
+__INLINE struct aic_co_dlist_hdr *aic_co_dlist_next(struct aic_co_dlist_hdr const * list_hdr)
 {
-    return (list_hdr->next);
+    return(list_hdr->next);
 }
 
 /// @} end of group CODLIST

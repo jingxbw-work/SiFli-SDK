@@ -50,7 +50,7 @@ static inline int aic_sdio_enable_func(struct sdio_func *func);
 #include "rtos_port.h"
 #include <errno.h>
 #include "aic_log.h"
-#include "co_math.h"
+#include "aic_co_math.h"
 /* hal_co.h depends on host internal headers; only the required functions are declared */
 extern void aicwf_hal_func_release_set(int value);
 extern uint8_t aicwf_hal_func_release_get(void);
@@ -942,7 +942,9 @@ void aicwf_sdio_oob_enable(void)
 #endif /* CONFIG_OOB */
 
 #ifndef CONFIG_OOB
+void aicwf_sdio_oob_fw_config(void) { }
 void aicwf_sdio_oob_enable(void) { }
+void aicwf_sdio_oob_disable(void) { }
 #endif
 
 /**
