@@ -217,29 +217,73 @@ static rt_err_t rt_mmcsd_req_blk(struct rt_mmcsd_card *card,
     data.buf = buf;
     mmcsd_send_request(host, &req);
 
-    if (!controller_is_spi(card->host) && dir != 0)
+    if (!controller_is_spi(card->host))
     {
-        do
+        if (cmd.err || data.err || stop.err)
         {
-            rt_int32_t err;
-
-            cmd.cmd_code = SEND_STATUS;
-            cmd.arg = card->rca << 16;
-            cmd.flags = RESP_R1 | CMD_AC;
-            err = mmcsd_send_cmd(card->host, &cmd, 5);
-            if (err)
+            /* Never clobber cmd.err or loop forever on R1_READY_FOR_DATA after
+             * a failed transfer. Probe card state once and issue a bounded
+             * STOP_TRANSMISSION if the card is still stuck in DATA(5) or RCV(6). */
+            struct rt_mmcsd_cmd status_cmd;
+            rt_memset(&status_cmd, 0, sizeof(status_cmd));
+            status_cmd.cmd_code = SEND_STATUS;
+            status_cmd.arg = card->rca << 16;
+            status_cmd.flags = RESP_R1 | CMD_AC;
+            if (mmcsd_send_cmd(card->host, &status_cmd, 1) == RT_EOK)
             {
-                LOG_E("error %d requesting status", err);
-                break;
+                rt_uint32_t state = R1_CURRENT_STATE(status_cmd.resp[0]);
+                if (state == 5 || state == 6)
+                {
+                    struct rt_mmcsd_cmd recover_stop;
+                    rt_memset(&recover_stop, 0, sizeof(recover_stop));
+                    recover_stop.cmd_code = STOP_TRANSMISSION;
+                    recover_stop.arg = 0;
+                    recover_stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
+                    mmcsd_send_cmd(card->host, &recover_stop, 1);
+                }
             }
-            /*
-             * Some cards mishandle the status bits,
-             * so make sure to check both the busy
-             * indication and the card state.
-             */
         }
-        while (!(cmd.resp[0] & R1_READY_FOR_DATA) ||
-                (R1_CURRENT_STATE(cmd.resp[0]) == 7));
+        else if (dir != 0)
+        {
+            struct rt_mmcsd_cmd status_cmd;
+            rt_tick_t deadline = rt_tick_get() + rt_tick_from_millisecond(3000);
+            rt_uint32_t polls = 0;
+            do
+            {
+                rt_int32_t err;
+
+                rt_memset(&status_cmd, 0, sizeof(status_cmd));
+                status_cmd.cmd_code = SEND_STATUS;
+                status_cmd.arg = card->rca << 16;
+                status_cmd.flags = RESP_R1 | CMD_AC;
+                err = mmcsd_send_cmd(card->host, &status_cmd, 5);
+                if (err)
+                {
+                    LOG_E("error %d requesting status", err);
+                    cmd.err = err;
+                    break;
+                }
+                if (!(status_cmd.resp[0] & R1_READY_FOR_DATA) ||
+                    (R1_CURRENT_STATE(status_cmd.resp[0]) == 7))
+                {
+                    if ((rt_int32_t)(rt_tick_get() - deadline) >= 0)
+                    {
+                        LOG_E("timeout waiting card ready after write, resp=0x%08x", status_cmd.resp[0]);
+                        cmd.err = -RT_ETIMEOUT;
+                        break;
+                    }
+                    if (++polls > 32)
+                        rt_thread_mdelay(1);
+                }
+                /*
+                 * Some cards mishandle the status bits,
+                 * so make sure to check both the busy
+                 * indication and the card state.
+                 */
+            }
+            while (!(status_cmd.resp[0] & R1_READY_FOR_DATA) ||
+                    (R1_CURRENT_STATE(status_cmd.resp[0]) == 7));
+        }
     }
 
     mmcsd_host_unlock(host);
