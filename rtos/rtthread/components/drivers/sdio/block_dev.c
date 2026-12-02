@@ -152,6 +152,106 @@ void mmcsd_irq_disable(struct rt_mmcsd_host *host, uint32_t res)
         host->ops->set_irq_enable_status(host, res);
 }
 
+static void mmcsd_recover_card_state(struct rt_mmcsd_card *card,
+                                     int attempt,
+                                     rt_uint32_t cmd_code,
+                                     rt_uint32_t sector,
+                                     rt_int32_t cmd_err,
+                                     rt_int32_t data_err,
+                                     rt_int32_t stop_err)
+{
+    struct rt_mmcsd_cmd status_cmd;
+    rt_int32_t r1_err;
+    rt_uint32_t state;
+
+    rt_memset(&status_cmd, 0, sizeof(status_cmd));
+    status_cmd.cmd_code = SEND_STATUS;
+    status_cmd.arg = card->rca << 16;
+    status_cmd.flags = RESP_R1 | CMD_AC;
+    r1_err = mmcsd_send_cmd(card->host, &status_cmd, 2);
+
+    if (r1_err != RT_EOK)
+    {
+        struct rt_mmcsd_cmd recover_stop;
+        LOG_W("SDIO recover attempt=%d cmd=%u sec=0x%08x err=(%d,%d,%d) cmd13_err=%d -> send CMD12",
+              attempt, (unsigned)cmd_code, (unsigned)sector, cmd_err, data_err, stop_err, r1_err);
+        rt_memset(&recover_stop, 0, sizeof(recover_stop));
+        recover_stop.cmd_code = STOP_TRANSMISSION;
+        recover_stop.arg = 0;
+        recover_stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
+        mmcsd_send_cmd(card->host, &recover_stop, 1);
+        rt_thread_mdelay(10);
+
+        rt_memset(&status_cmd, 0, sizeof(status_cmd));
+        status_cmd.cmd_code = SEND_STATUS;
+        status_cmd.arg = card->rca << 16;
+        status_cmd.flags = RESP_R1 | CMD_AC;
+        r1_err = mmcsd_send_cmd(card->host, &status_cmd, 2);
+        if (r1_err != RT_EOK)
+        {
+            LOG_E("SDIO recover attempt=%d cmd13 still failed err=%d", attempt, r1_err);
+            return;
+        }
+    }
+
+    state = R1_CURRENT_STATE(status_cmd.resp[0]);
+    LOG_W("SDIO recover attempt=%d cmd=%u sec=0x%08x err=(%d,%d,%d) r1=0x%08x st=%u",
+          attempt, (unsigned)cmd_code, (unsigned)sector, cmd_err, data_err, stop_err,
+          (unsigned)status_cmd.resp[0], (unsigned)state);
+
+    if (state == 5 || state == 6)
+    {
+        struct rt_mmcsd_cmd recover_stop;
+        rt_memset(&recover_stop, 0, sizeof(recover_stop));
+        recover_stop.cmd_code = STOP_TRANSMISSION;
+        recover_stop.arg = 0;
+        recover_stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
+        mmcsd_send_cmd(card->host, &recover_stop, 2);
+        rt_thread_mdelay(1);
+
+        rt_memset(&status_cmd, 0, sizeof(status_cmd));
+        status_cmd.cmd_code = SEND_STATUS;
+        status_cmd.arg = card->rca << 16;
+        status_cmd.flags = RESP_R1 | CMD_AC;
+        if (mmcsd_send_cmd(card->host, &status_cmd, 2) != RT_EOK)
+            return;
+        state = R1_CURRENT_STATE(status_cmd.resp[0]);
+    }
+    else if (state == 3)
+    {
+        struct rt_mmcsd_cmd select_cmd;
+        rt_memset(&select_cmd, 0, sizeof(select_cmd));
+        select_cmd.cmd_code = SELECT_CARD;
+        select_cmd.arg = card->rca << 16;
+        select_cmd.flags = RESP_R1 | CMD_AC;
+        mmcsd_send_cmd(card->host, &select_cmd, 2);
+    }
+
+    /* Wait for PRG(7) / DAT0-busy to clear before issuing the next retry so we
+     * never collide with an in-progress write program after CMD12/CMD24/CMD25. */
+    if (!(status_cmd.resp[0] & R1_READY_FOR_DATA) || state == 7)
+    {
+        rt_tick_t deadline = rt_tick_get() + rt_tick_from_millisecond(2500);
+        while (!(status_cmd.resp[0] & R1_READY_FOR_DATA) || state == 7)
+        {
+            if ((rt_int32_t)(rt_tick_get() - deadline) >= 0)
+            {
+                LOG_E("SDIO recover timeout waiting PRG/ready r1=0x%08x st=%u",
+                      (unsigned)status_cmd.resp[0], (unsigned)state);
+                break;
+            }
+            rt_thread_mdelay(2);
+            rt_memset(&status_cmd, 0, sizeof(status_cmd));
+            status_cmd.cmd_code = SEND_STATUS;
+            status_cmd.arg = card->rca << 16;
+            status_cmd.flags = RESP_R1 | CMD_AC;
+            if (mmcsd_send_cmd(card->host, &status_cmd, 2) != RT_EOK)
+                break;
+            state = R1_CURRENT_STATE(status_cmd.resp[0]);
+        }
+    }
+}
+
 static rt_err_t rt_mmcsd_req_blk(struct rt_mmcsd_card *card,
                                  rt_uint32_t           sector,
                                  void                 *buf,
@@ -163,127 +263,134 @@ static rt_err_t rt_mmcsd_req_blk(struct rt_mmcsd_card *card,
     struct rt_mmcsd_req  req;
     struct rt_mmcsd_host *host = card->host;
     rt_uint32_t r_cmd, w_cmd;
+    int attempt;
 
     mmcsd_host_lock(host);
-    rt_memset(&req, 0, sizeof(struct rt_mmcsd_req));
-    rt_memset(&cmd, 0, sizeof(struct rt_mmcsd_cmd));
-    rt_memset(&stop, 0, sizeof(struct rt_mmcsd_cmd));
-    rt_memset(&data, 0, sizeof(struct rt_mmcsd_data));
-    req.cmd = &cmd;
-    req.data = &data;
-
-    cmd.arg = sector;
-    if (!(card->flags & CARD_FLAG_SDHC))
+    for (attempt = 0; attempt < 3; attempt++)
     {
-        cmd.arg <<= 9;
-    }
-    cmd.flags = RESP_SPI_R1 | RESP_R1 | CMD_ADTC;
+        rt_memset(&req, 0, sizeof(struct rt_mmcsd_req));
+        rt_memset(&cmd, 0, sizeof(struct rt_mmcsd_cmd));
+        rt_memset(&stop, 0, sizeof(struct rt_mmcsd_cmd));
+        rt_memset(&data, 0, sizeof(struct rt_mmcsd_data));
+        req.cmd = &cmd;
+        req.data = &data;
 
-    data.blksize = SECTOR_SIZE;
-    data.blks  = blks;
-
-    if (blks > 1)
-    {
-        if (!controller_is_spi(card->host) || !dir)
+        cmd.arg = sector;
+        if (!(card->flags & CARD_FLAG_SDHC))
         {
-            req.stop = &stop;
-            stop.cmd_code = STOP_TRANSMISSION;
-            stop.arg = 0;
-            stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
-            cmd.retries = 3;
+            cmd.arg <<= 9;
         }
-        r_cmd = READ_MULTIPLE_BLOCK;
-        w_cmd = WRITE_MULTIPLE_BLOCK;
-    }
-    else
-    {
-        req.stop = RT_NULL;
-        r_cmd = READ_SINGLE_BLOCK;
-        w_cmd = WRITE_BLOCK;
-    }
+        cmd.flags = RESP_SPI_R1 | RESP_R1 | CMD_ADTC;
 
-    if (!dir)
-    {
-        cmd.cmd_code = r_cmd;
-        data.flags |= DATA_DIR_READ;
-    }
-    else
-    {
-        cmd.cmd_code = w_cmd;
-        data.flags |= DATA_DIR_WRITE;
-    }
+        data.blksize = SECTOR_SIZE;
+        data.blks  = blks;
+        cmd.retries = 1;
 
-    mmcsd_set_data_timeout(&data, card);
-    data.buf = buf;
-    mmcsd_send_request(host, &req);
-
-    if (!controller_is_spi(card->host))
-    {
-        if (cmd.err || data.err || stop.err)
+        if (blks > 1)
         {
-            /* Never clobber cmd.err or loop forever on R1_READY_FOR_DATA after
-             * a failed transfer. Probe card state once and issue a bounded
-             * STOP_TRANSMISSION if the card is still stuck in DATA(5) or RCV(6). */
-            struct rt_mmcsd_cmd status_cmd;
-            rt_memset(&status_cmd, 0, sizeof(status_cmd));
-            status_cmd.cmd_code = SEND_STATUS;
-            status_cmd.arg = card->rca << 16;
-            status_cmd.flags = RESP_R1 | CMD_AC;
-            if (mmcsd_send_cmd(card->host, &status_cmd, 1) == RT_EOK)
+            if (!controller_is_spi(card->host) || !dir)
             {
-                rt_uint32_t state = R1_CURRENT_STATE(status_cmd.resp[0]);
-                if (state == 5 || state == 6)
+                req.stop = &stop;
+                stop.cmd_code = STOP_TRANSMISSION;
+                stop.arg = 0;
+                stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
+            }
+            r_cmd = READ_MULTIPLE_BLOCK;
+            w_cmd = WRITE_MULTIPLE_BLOCK;
+        }
+        else
+        {
+            req.stop = RT_NULL;
+            r_cmd = READ_SINGLE_BLOCK;
+            w_cmd = WRITE_BLOCK;
+        }
+
+        if (!dir)
+        {
+            cmd.cmd_code = r_cmd;
+            data.flags |= DATA_DIR_READ;
+        }
+        else
+        {
+            cmd.cmd_code = w_cmd;
+            data.flags |= DATA_DIR_WRITE;
+        }
+
+        mmcsd_set_data_timeout(&data, card);
+        data.buf = buf;
+        mmcsd_send_request(host, &req);
+
+        if (!controller_is_spi(card->host))
+        {
+            if (cmd.err || data.err || stop.err)
+            {
+                mmcsd_recover_card_state(card, attempt + 1, cmd.cmd_code, sector,
+                                         cmd.err, data.err, stop.err);
+                if (attempt + 1 < 3)
                 {
-                    struct rt_mmcsd_cmd recover_stop;
-                    rt_memset(&recover_stop, 0, sizeof(recover_stop));
-                    recover_stop.cmd_code = STOP_TRANSMISSION;
-                    recover_stop.arg = 0;
-                    recover_stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
-                    mmcsd_send_cmd(card->host, &recover_stop, 1);
+                    rt_thread_mdelay(5);
+                    continue;
                 }
             }
-        }
-        else if (dir != 0)
-        {
-            struct rt_mmcsd_cmd status_cmd;
-            rt_tick_t deadline = rt_tick_get() + rt_tick_from_millisecond(3000);
-            rt_uint32_t polls = 0;
-            do
+            else if (dir != 0)
             {
-                rt_int32_t err;
+                struct rt_mmcsd_cmd status_cmd;
+                rt_tick_t deadline = rt_tick_get() + rt_tick_from_millisecond(3000);
+                rt_uint32_t polls = 0;
+                do
+                {
+                    rt_int32_t err;
 
-                rt_memset(&status_cmd, 0, sizeof(status_cmd));
-                status_cmd.cmd_code = SEND_STATUS;
-                status_cmd.arg = card->rca << 16;
-                status_cmd.flags = RESP_R1 | CMD_AC;
-                err = mmcsd_send_cmd(card->host, &status_cmd, 5);
-                if (err)
-                {
-                    LOG_E("error %d requesting status", err);
-                    cmd.err = err;
-                    break;
-                }
-                if (!(status_cmd.resp[0] & R1_READY_FOR_DATA) ||
-                    (R1_CURRENT_STATE(status_cmd.resp[0]) == 7))
-                {
-                    if ((rt_int32_t)(rt_tick_get() - deadline) >= 0)
+                    rt_memset(&status_cmd, 0, sizeof(status_cmd));
+                    status_cmd.cmd_code = SEND_STATUS;
+                    status_cmd.arg = card->rca << 16;
+                    status_cmd.flags = RESP_R1 | CMD_AC;
+                    err = mmcsd_send_cmd(card->host, &status_cmd, 5);
+                    if (err)
                     {
-                        LOG_E("timeout waiting card ready after write, resp=0x%08x", status_cmd.resp[0]);
-                        cmd.err = -RT_ETIMEOUT;
+                        LOG_E("error %d requesting status", err);
+                        cmd.err = err;
                         break;
                     }
-                    if (++polls > 32)
-                        rt_thread_mdelay(1);
+                    if (!(status_cmd.resp[0] & R1_READY_FOR_DATA) ||
+                        (R1_CURRENT_STATE(status_cmd.resp[0]) == 7))
+                    {
+                        if ((rt_int32_t)(rt_tick_get() - deadline) >= 0)
+                        {
+                            LOG_E("timeout waiting card ready after write, resp=0x%08x", status_cmd.resp[0]);
+                            cmd.err = -RT_ETIMEOUT;
+                            break;
+                        }
+                        if (++polls > 32)
+                            rt_thread_mdelay(1);
+                    }
+                    /*
+                     * Some cards mishandle the status bits,
+                     * so make sure to check both the busy
+                     * indication and the card state.
+                     */
                 }
-                /*
-                 * Some cards mishandle the status bits,
-                 * so make sure to check both the busy
-                 * indication and the card state.
-                 */
+                while (!(status_cmd.resp[0] & R1_READY_FOR_DATA) ||
+                        (R1_CURRENT_STATE(status_cmd.resp[0]) == 7));
+                if (cmd.err)
+                {
+                    mmcsd_recover_card_state(card, attempt + 1, cmd.cmd_code, sector,
+                                             cmd.err, data.err, stop.err);
+                    if (attempt + 1 < 3)
+                    {
+                        rt_thread_mdelay(5);
+                        continue;
+                    }
+                }
             }
-            while (!(status_cmd.resp[0] & R1_READY_FOR_DATA) ||
-                    (R1_CURRENT_STATE(status_cmd.resp[0]) == 7));
         }
+        else if ((cmd.err || data.err || stop.err) && attempt + 1 < 3)
+        {
+            rt_thread_mdelay(5);
+            continue;
+        }
+
+        break;
     }
 
     mmcsd_host_unlock(host);

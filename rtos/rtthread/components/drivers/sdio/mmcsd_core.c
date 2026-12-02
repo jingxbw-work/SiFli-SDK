@@ -94,7 +94,8 @@ void mmcsd_send_request(struct rt_mmcsd_host *host, struct rt_mmcsd_req *req)
         mmcsd_host_unlock(host);
 
     }
-    while (req->cmd->err && (req->cmd->retries > 0));
+    while ((req->cmd->err || (req->data && req->data->err) || (req->stop && req->stop->err)) &&
+           (req->cmd->retries > 0));
 
 
 }

@@ -629,6 +629,12 @@ static void DMA_Start(DMA_HandleTypeDef *hdma, bool InterruptMode)
             __HAL_DMA_ENABLE_IT(hdma, (DMA_IT_TC | DMA_IT_TE));
         }
     }
+    else
+    {
+        /* Ensure a dynamically reallocated channel does not fire stale IRQs
+         * during polling-mode transfers. */
+        __HAL_DMA_DISABLE_IT(hdma, (DMA_IT_TC | DMA_IT_HT | DMA_IT_TE));
+    }
 
     /* Enable the Peripheral */
     __HAL_DMA_ENABLE(hdma);
@@ -1458,6 +1464,12 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_PollForTransfer(DMA_HandleTypeDef *hdma
         {
             if (((HAL_GetTick() - tickstart) > Timeout) || (Timeout == 0U))
             {
+                /* Stop the channel and clear pending flags before releasing it
+                 * back to the pool so it cannot keep running after timeout. */
+                __HAL_DMA_DISABLE_IT(hdma, (DMA_IT_TC | DMA_IT_HT | DMA_IT_TE));
+                __HAL_DMA_DISABLE(hdma);
+                hdma->DmaBaseAddress->IFCR = (DMA_ISR_GIF1 << (hdma->ChannelIndex & 0x1cU));
+
                 /* Update error code */
                 hdma->ErrorCode = HAL_DMA_ERROR_TIMEOUT;
 

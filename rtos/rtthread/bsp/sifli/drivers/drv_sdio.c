@@ -267,6 +267,31 @@ rt_uint32_t rthw_get_irq_enable_status(struct rt_mmcsd_host *host)
     *               - Command/Data timeout that is considered retryable
     *
     */
+static void rthw_sdio_abort_dma(struct rthw_sdio *sdio, struct rt_mmcsd_data *data)
+{
+#ifdef SDIO_USING_DMA
+    if (data != RT_NULL)
+    {
+        DMA_HandleTypeDef *dma = (data->flags & DATA_DIR_WRITE) ?
+                                 &sdio->dma.handle_tx : &sdio->dma.handle_rx;
+        if (dma->State == HAL_DMA_STATE_BUSY)
+            HAL_DMA_Abort(dma);
+    }
+#else
+    (void)sdio;
+    (void)data;
+#endif
+}
+
+static rt_bool_t rthw_sdio_is_mem_data_cmd(const struct rt_mmcsd_cmd *cmd)
+{
+    return cmd != RT_NULL && cmd->data != RT_NULL &&
+           (cmd->cmd_code == READ_SINGLE_BLOCK ||
+            cmd->cmd_code == READ_MULTIPLE_BLOCK ||
+            cmd->cmd_code == WRITE_BLOCK ||
+            cmd->cmd_code == WRITE_MULTIPLE_BLOCK);
+}
+
 static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
 {
     rt_uint32_t status = 0, rci;
@@ -291,8 +316,24 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
         if (rt_event_recv(&sdio->event, 0xffffffff, RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
                           rt_tick_from_millisecond(wait_ms), &status) != RT_EOK)
         {
-            LOG_E("wait %d completed timeout 0x%08x,arg 0x%08x\n", cmd->cmd_code, HAL_SDMMC_GET_STA(instance), cmd->arg);
+#ifdef SDIO_USING_DMA
+            DMA_HandleTypeDef *dma = (data != RT_NULL) ?
+                                     ((data->flags & DATA_DIR_WRITE) ? &sdio->dma.handle_tx : &sdio->dma.handle_rx) : RT_NULL;
+            LOG_E("wait %d completed timeout sr=0x%08x arg=0x%08x dlr=0x%08x dbgr1=0x%08x dbgr2=0x%08x dsr=0x%08x dma_st=%d cndtr=%u isr=0x%08x",
+                  cmd->cmd_code, HAL_SDMMC_GET_STA(instance), cmd->arg,
+                  instance->DLR, instance->DBGR1, instance->DBGR2, instance->DSR,
+                  dma ? (int)dma->State : -1,
+                  (dma && dma->Instance) ? (unsigned)dma->Instance->CNDTR : 0u,
+                  (dma && dma->DmaBaseAddress) ? (unsigned)dma->DmaBaseAddress->ISR : 0u);
+#else
+            LOG_E("wait %d completed timeout sr=0x%08x arg=0x%08x dlr=0x%08x dbgr1=0x%08x dbgr2=0x%08x dsr=0x%08x",
+                  cmd->cmd_code, HAL_SDMMC_GET_STA(instance), cmd->arg,
+                  instance->DLR, instance->DBGR1, instance->DBGR2, instance->DSR);
+#endif
             cmd->err = -RT_ETIMEOUT;
+            if (data != RT_NULL)
+                data->err = -RT_ETIMEOUT;
+            rthw_sdio_abort_dma(sdio, data);
             rt_hw_sdio_timeout_handle(sdio);
             return 0;
         }
@@ -308,6 +349,7 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
     {
         cmd->err = -RT_ETIMEOUT;
         LOG_D("cmd %d timeout sr=0x%08x arg=0x%08x", cmd->cmd_code, status, cmd->arg);
+        rthw_sdio_abort_dma(sdio, data);
         rt_hw_sdio_timeout_handle(sdio);
         return 1;
     }
@@ -322,6 +364,7 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
             if (cont > 50)
             {
                 LOG_E("rci error rci=0x%x,cmd->cmd_code=0x%x", rci, cmd->cmd_code);
+                rthw_sdio_abort_dma(sdio, data);
                 rt_hw_sdio_timeout_handle(sdio);
                 return 1;
             }
@@ -371,6 +414,7 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
         if (status & HW_SDIO_IT_CTIMEOUT)
         {
             cmd->err = -RT_ETIMEOUT;
+            rthw_sdio_abort_dma(sdio, data);
             rt_hw_sdio_timeout_handle(sdio);
             return 1;
         }
@@ -383,6 +427,7 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
         if ((status & HW_SDIO_IT_DTIMEOUT) && (data != NULL))
         {
             data->err = -RT_ETIMEOUT;
+            rthw_sdio_abort_dma(sdio, data);
             rt_hw_sdio_timeout_handle(sdio);
             return 1;
         }
@@ -428,7 +473,7 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
   * @param  pkg   sdio package
   * @retval None
   */
-static void rthw_sdio_transfer_by_dma(struct rthw_sdio *sdio, struct sdio_pkg *pkg)
+static rt_err_t rthw_sdio_transfer_by_dma(struct rthw_sdio *sdio, struct sdio_pkg *pkg)
 {
     struct rt_mmcsd_data *data;
     int size;
@@ -438,21 +483,21 @@ static void rthw_sdio_transfer_by_dma(struct rthw_sdio *sdio, struct sdio_pkg *p
     if ((RT_NULL == pkg) || (RT_NULL == sdio))
     {
         LOG_E("rthw_sdio_transfer_by_dma invalid args");
-        return;
+        return -RT_EINVAL;
     }
 
     data = pkg->cmd->data;
     if (RT_NULL == data)
     {
         LOG_E("rthw_sdio_transfer_by_dma invalid args");
-        return;
+        return -RT_EINVAL;
     }
 
     buff = pkg->buff;
     if (RT_NULL == buff)
     {
         LOG_E("rthw_sdio_transfer_by_dma invalid args");
-        return;
+        return -RT_EINVAL;
     }
     instance = sdio->des.instance;
     size = data->blks * data->blksize;
@@ -460,18 +505,15 @@ static void rthw_sdio_transfer_by_dma(struct rthw_sdio *sdio, struct sdio_pkg *p
     if (data->flags & DATA_DIR_WRITE)
     {
         mpu_dcache_clean(buff, (uint32_t)size);
-        sdio->des.txconfig(sdio, (rt_uint32_t *)buff, (rt_uint32_t *)&instance->FIFO, size);
-        //instance->DCTR |= HW_SDIO_DMA_ENABLE;
-        // use ext-dma to replace it, sram to sdcard?
+        return sdio->des.txconfig(sdio, (rt_uint32_t *)buff, (rt_uint32_t *)&instance->FIFO, size);
     }
     else if (data->flags & DATA_DIR_READ)
     {
         if (IS_DCACHED_RAM(buff))
             SCB_InvalidateDCache_by_Addr(buff, size);
-        sdio->des.rxconfig(sdio, (rt_uint32_t *)&instance->FIFO, (rt_uint32_t *)buff, size);
-        //instance->dctrl |= HW_SDIO_DMA_ENABLE | HW_SDIO_DPSM_ENABLE;
-        // use ext-dma to replace, sdcard to ram?
+        return sdio->des.rxconfig(sdio, (rt_uint32_t *)&instance->FIFO, (rt_uint32_t *)buff, size);
     }
+    return RT_EOK;
 }
 
 /**
@@ -623,7 +665,15 @@ RETRY_CMD:
 
 #ifdef SDIO_USING_DMA
         /* transfer config */
-        rthw_sdio_transfer_by_dma(sdio, pkg);
+        if (rthw_sdio_transfer_by_dma(sdio, pkg) != RT_EOK)
+        {
+            LOG_E("SDIO DMA start failed cmd=%d arg=0x%08x rw=%c len=%u",
+                  cmd->cmd_code, cmd->arg, (data->flags & DATA_DIR_WRITE) ? 'w' : 'r', (unsigned)size);
+            HAL_SDMMC_CLR_DATA_CTRL(instance);
+            cmd->err = -RT_EBUSY;
+            data->err = -RT_EBUSY;
+            goto CMD_CLEANUP;
+        }
 #endif
         /* wait completed */
         //rthw_sdio_wait_completed(sdio);
@@ -633,6 +683,9 @@ RETRY_CMD:
     {
         HAL_SDMMC_SET_TIMEOUT(instance, sdio->cmd_to);
     }
+
+    /* Discard any stale IRQ event before arming a new command. */
+    rt_event_control(&sdio->event, RT_IPC_CMD_RESET, RT_NULL);
 
     /* open irq */
     rt_uint32_t mask = HAL_SDMMC_GET_IRQ_MASK(instance);
@@ -662,40 +715,42 @@ RETRY_CMD:
     /* wait completed */
     if (rthw_sdio_wait_completed(sdio))
     {
-#ifdef SDIO_USING_DMA
-        if (data != RT_NULL)
-        {
-            DMA_HandleTypeDef *dma = (data->flags & DATA_DIR_WRITE) ?
-                                     &sdio->dma.handle_tx : &sdio->dma.handle_rx;
-            if (dma->State == HAL_DMA_STATE_BUSY)
-                HAL_DMA_Abort(dma);
-        }
-#endif
+        rthw_sdio_abort_dma(sdio, data);
         rt_event_control(&sdio->event, RT_IPC_CMD_RESET, RT_NULL);
-        if (retry_left-- > 0)
+        /* Memory block commands must return to block_dev/rthw_sdio_request so
+         * STOP_TRANSMISSION and SEND_STATUS card recovery run before retrying. */
+        if (rthw_sdio_is_mem_data_cmd(cmd))
+        {
+            if (cmd->err == RT_EOK)
+                cmd->err = -RT_ERROR;
+            if (data != RT_NULL && data->err == RT_EOK)
+                data->err = cmd->err;
+        }
+        else if (retry_left-- > 0)
         {
             cmd->err = RT_EOK;
             if (data != RT_NULL)
                 data->err = RT_EOK;
             goto RETRY_CMD;
         }
-        LOG_E("SDIO CMD %d retry limit(10) reached, arg=0x%08x", cmd->cmd_code, cmd->arg);
-        if (cmd->err == RT_EOK)
-            cmd->err = -RT_ERROR; /* mark as error if not already */
+        else
+        {
+            LOG_E("SDIO CMD %d retry limit(10) reached, arg=0x%08x", cmd->cmd_code, cmd->arg);
+            if (cmd->err == RT_EOK)
+                cmd->err = -RT_ERROR; /* mark as error if not already */
+        }
     }
 
-#ifdef SDIO_USING_DMA
-    if ((data != RT_NULL) && (cmd->err != RT_EOK))
+    if ((data != RT_NULL) && (cmd->err != RT_EOK || data->err != RT_EOK))
     {
-        DMA_HandleTypeDef *dma = (data->flags & DATA_DIR_WRITE) ?
-                                 &sdio->dma.handle_tx : &sdio->dma.handle_rx;
-        if (dma->State == HAL_DMA_STATE_BUSY)
-            HAL_DMA_Abort(dma);
+        rthw_sdio_abort_dma(sdio, data);
+        /* Flush any partially pre-loaded TX/RX FIFO words so the next transfer
+         * cannot consume stale FIFO data and desynchronize DMA length. */
+        rt_hw_sdio_timeout_handle(sdio);
     }
-#endif
 
     /* Waiting for data to be sent to completion */
-    if ((data != RT_NULL) && (cmd->err == RT_EOK))
+    if ((data != RT_NULL) && (cmd->err == RT_EOK) && (data->err == RT_EOK))
     {
         volatile rt_uint32_t count = SDIO_TX_RX_COMPLETE_TIMEOUT_LOOPS;
         //LOG_D("before data: 0x%08x\n",HAL_SDMMC_GET_STA(instance));
@@ -720,37 +775,50 @@ IRQ_MASK:
                     cmd->err = -RT_ERROR;
             }
         }
+        dma_res = HAL_OK;
 #else
         if (data->flags & DATA_DIR_WRITE)
             dma_res = HAL_DMA_PollForTransfer(&sdio->dma.handle_tx, HAL_DMA_FULL_TRANSFER, 2500);
         else if (data->flags & DATA_DIR_READ)
             dma_res = HAL_DMA_PollForTransfer(&sdio->dma.handle_rx, HAL_DMA_FULL_TRANSFER, 1000);
+        else
+            dma_res = HAL_OK;
         if (HAL_OK != dma_res)
         {
             DMA_HandleTypeDef *dma = (data->flags & DATA_DIR_WRITE) ?
                                      &sdio->dma.handle_tx : &sdio->dma.handle_rx;
-            LOG_E("SDIO DMA poll failed res=%d cmd=%d arg=0x%08x sr=0x%08x",
-                  dma_res, cmd->cmd_code, cmd->arg, HAL_SDMMC_GET_STA(instance));
+            LOG_E("SDIO DMA poll failed res=%d err=0x%x st=%d cndtr=%u isr=0x%08x cmd=%d arg=0x%08x sr=0x%08x dlr=0x%08x dbgr1=0x%08x dbgr2=0x%08x dsr=0x%08x",
+                  dma_res, (unsigned)dma->ErrorCode, (int)dma->State,
+                  dma->Instance ? (unsigned)dma->Instance->CNDTR : 0u,
+                  dma->DmaBaseAddress ? (unsigned)dma->DmaBaseAddress->ISR : 0u,
+                  cmd->cmd_code, cmd->arg, HAL_SDMMC_GET_STA(instance),
+                  instance->DLR, instance->DBGR1, instance->DBGR2, instance->DSR);
             HAL_DMA_Abort(dma);
             rt_hw_sdio_timeout_handle(sdio);
             data->err = -RT_ETIMEOUT;
             cmd->err = -RT_ETIMEOUT;
         }
 #endif
-        //LOG_D("after data: 0x%08x\n",HAL_SDMMC_GET_STA(instance));
-        while (count && (HAL_SDMMC_GET_STA(instance) & (HW_SDIO_IT_TXACT)))
+        if (HAL_OK == dma_res)
         {
-            count--;
-        }
+            //LOG_D("after data: 0x%08x\n",HAL_SDMMC_GET_STA(instance));
+            while (count && (HAL_SDMMC_GET_STA(instance) & (HW_SDIO_IT_TXACT)))
+            {
+                count--;
+            }
 
-        if ((count == 0) || (HAL_SDMMC_GET_STA(instance) & HW_SDIO_ERRORS))
-        {
-            cmd->err = -RT_ERROR;
-            LOG_D("count = %d, status 0x%x\n", count, HAL_SDMMC_GET_STA(instance));
+            if ((count == 0) || (HAL_SDMMC_GET_STA(instance) & HW_SDIO_ERRORS))
+            {
+                cmd->err = -RT_ERROR;
+                data->err = -RT_ERROR;
+                LOG_D("count = %d, status 0x%x\n", count, HAL_SDMMC_GET_STA(instance));
+                rt_hw_sdio_timeout_handle(sdio);
+            }
         }
         //LOG_D("0x%08x\n",HAL_SDMMC_GET_STA(instance));
     }
 
+CMD_CLEANUP:
     /* close irq, keep sdio irq ??? */
     //instance->mask = instance->mask & HW_SDIO_IT_SDIOIT ? HW_SDIO_IT_SDIOIT : 0x00;
     mask = HAL_SDMMC_GET_IRQ_MASK(instance);
@@ -1249,56 +1317,76 @@ struct rt_mmcsd_host *sdio_host_create(struct rthw_sdio *sdio)
   * @param  BufferSize: buffer size
   * @retval None
   */
-void SD_LowLevel_DMA_TxConfig(struct rthw_sdio *sdio, uint32_t *src, uint32_t *dst, uint32_t BufferSize)
+static rt_err_t SD_LowLevel_DMA_TxConfig(struct rthw_sdio *sdio, uint32_t *src, uint32_t *dst, uint32_t BufferSize)
 {
     static uint32_t size = 0;
     size += BufferSize * 4;
     const struct sifli_sdio_config *config;
+    HAL_StatusTypeDef status = HAL_ERROR;
 
     config = sdio->cfg;
-    sdio->dma.handle_tx.Instance = config->dma_tx.Instance;
-    sdio->dma.handle_tx.Init.Request             = config->dma_tx.request;
-    sdio->dma.handle_tx.Init.Direction           = DMA_MEMORY_TO_PERIPH;
-    sdio->dma.handle_tx.Init.PeriphInc           = DMA_PINC_DISABLE;
-    sdio->dma.handle_tx.Init.MemInc              = DMA_MINC_ENABLE;
-    sdio->dma.handle_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
-    sdio->dma.handle_tx.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
-    sdio->dma.handle_tx.Init.Mode                = DMA_NORMAL;
-    sdio->dma.handle_tx.Init.Priority            = DMA_PRIORITY_MEDIUM;
-    sdio->dma.handle_tx.Init.BurstSize           = 1;
+    for (int retry = 0; retry < 50; retry++)
+    {
+        sdio->dma.handle_tx.Instance = config->dma_tx.Instance;
+        sdio->dma.handle_tx.Init.Request             = config->dma_tx.request;
+        sdio->dma.handle_tx.Init.Direction           = DMA_MEMORY_TO_PERIPH;
+        sdio->dma.handle_tx.Init.PeriphInc           = DMA_PINC_DISABLE;
+        sdio->dma.handle_tx.Init.MemInc              = DMA_MINC_ENABLE;
+        sdio->dma.handle_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+        sdio->dma.handle_tx.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
+        sdio->dma.handle_tx.Init.Mode                = DMA_NORMAL;
+        sdio->dma.handle_tx.Init.Priority            = DMA_PRIORITY_MEDIUM;
+        sdio->dma.handle_tx.Init.BurstSize           = 1;
 
-    HAL_DMA_DeInit(&sdio->dma.handle_tx);
-    HAL_DMA_Init(&sdio->dma.handle_tx);
-
-    HAL_DMA_Start(&sdio->dma.handle_tx, (uint32_t)src, (uint32_t)dst, BufferSize);
+        HAL_DMA_DeInit(&sdio->dma.handle_tx);
+        status = HAL_DMA_Init(&sdio->dma.handle_tx);
+        if (status == HAL_OK)
+            status = HAL_DMA_Start(&sdio->dma.handle_tx, (uint32_t)src, (uint32_t)dst, BufferSize);
+        if (status == HAL_OK)
+            return RT_EOK;
+        if (status != HAL_BUSY)
+            break;
+        rt_thread_mdelay(1);
+    }
+    return (status == HAL_BUSY) ? -RT_EBUSY : -RT_ERROR;
 }
 
 /**
   * @brief  This function configures the DMARX.
   * @param  BufferDST: pointer to the destination buffer
   * @param  BufferSize: buffer size
-  * @retval None
+  * @retval RT_EOK on success
   */
-void SD_LowLevel_DMA_RxConfig(struct rthw_sdio *sdio, uint32_t *src, uint32_t *dst, uint32_t BufferSize)
+static rt_err_t SD_LowLevel_DMA_RxConfig(struct rthw_sdio *sdio, uint32_t *src, uint32_t *dst, uint32_t BufferSize)
 {
     const struct sifli_sdio_config *config;
+    HAL_StatusTypeDef status = HAL_ERROR;
 
     config = sdio->cfg;
-    sdio->dma.handle_rx.Instance = config->dma_rx.Instance;
-    sdio->dma.handle_rx.Init.Request             = config->dma_rx.request;
-    sdio->dma.handle_rx.Init.Direction           = DMA_PERIPH_TO_MEMORY;
-    sdio->dma.handle_rx.Init.PeriphInc           = DMA_PINC_DISABLE;
-    sdio->dma.handle_rx.Init.MemInc              = DMA_MINC_ENABLE;
-    sdio->dma.handle_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
-    sdio->dma.handle_rx.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
-    sdio->dma.handle_rx.Init.Mode                = DMA_NORMAL;
-    sdio->dma.handle_rx.Init.Priority            = DMA_PRIORITY_LOW;
-    sdio->dma.handle_rx.Init.BurstSize           = 1;
+    for (int retry = 0; retry < 50; retry++)
+    {
+        sdio->dma.handle_rx.Instance = config->dma_rx.Instance;
+        sdio->dma.handle_rx.Init.Request             = config->dma_rx.request;
+        sdio->dma.handle_rx.Init.Direction           = DMA_PERIPH_TO_MEMORY;
+        sdio->dma.handle_rx.Init.PeriphInc           = DMA_PINC_DISABLE;
+        sdio->dma.handle_rx.Init.MemInc              = DMA_MINC_ENABLE;
+        sdio->dma.handle_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+        sdio->dma.handle_rx.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
+        sdio->dma.handle_rx.Init.Mode                = DMA_NORMAL;
+        sdio->dma.handle_rx.Init.Priority            = DMA_PRIORITY_LOW;
+        sdio->dma.handle_rx.Init.BurstSize           = 1;
 
-    HAL_DMA_DeInit(&sdio->dma.handle_rx);
-    HAL_DMA_Init(&sdio->dma.handle_rx);
-
-    HAL_DMA_Start(&sdio->dma.handle_rx, (uint32_t)src, (uint32_t)dst, BufferSize);
+        HAL_DMA_DeInit(&sdio->dma.handle_rx);
+        status = HAL_DMA_Init(&sdio->dma.handle_rx);
+        if (status == HAL_OK)
+            status = HAL_DMA_Start(&sdio->dma.handle_rx, (uint32_t)src, (uint32_t)dst, BufferSize);
+        if (status == HAL_OK)
+            return RT_EOK;
+        if (status != HAL_BUSY)
+            break;
+        rt_thread_mdelay(1);
+    }
+    return (status == HAL_BUSY) ? -RT_EBUSY : -RT_ERROR;
 }
 
 /**
@@ -1316,14 +1404,12 @@ static rt_uint32_t sifli_sdio_clock_get(SD_TypeDef *instance)
 
 static rt_err_t DMA_TxConfig(struct rthw_sdio *sdio, rt_uint32_t *src, rt_uint32_t *dst, int Size)
 {
-    SD_LowLevel_DMA_TxConfig(sdio, (uint32_t *)src, (uint32_t *)dst, Size / 4);
-    return RT_EOK;
+    return SD_LowLevel_DMA_TxConfig(sdio, (uint32_t *)src, (uint32_t *)dst, Size / 4);
 }
 
 static rt_err_t DMA_RxConfig(struct rthw_sdio *sdio, rt_uint32_t *src, rt_uint32_t *dst, int Size)
 {
-    SD_LowLevel_DMA_RxConfig(sdio, (uint32_t *)src, (uint32_t *)dst, Size / 4);
-    return RT_EOK;
+    return SD_LowLevel_DMA_RxConfig(sdio, (uint32_t *)src, (uint32_t *)dst, Size / 4);
 }
 
 #ifdef BSP_USING_SDMMC1
