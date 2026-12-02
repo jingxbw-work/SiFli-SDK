@@ -287,8 +287,9 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
     }
     else
     {
+        rt_int32_t wait_ms = (data != RT_NULL && (data->flags & DATA_DIR_WRITE)) ? 2500 : 600;
         if (rt_event_recv(&sdio->event, 0xffffffff, RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
-                          rt_tick_from_millisecond(600), &status) != RT_EOK)
+                          rt_tick_from_millisecond(wait_ms), &status) != RT_EOK)
         {
             LOG_E("wait %d completed timeout 0x%08x,arg 0x%08x\n", cmd->cmd_code, HAL_SDMMC_GET_STA(instance), cmd->arg);
             cmd->err = -RT_ETIMEOUT;
@@ -603,7 +604,11 @@ RETRY_CMD:
         //instance->dctrl = 0;
         res = HAL_SDMMC_CLR_DATA_CTRL(instance);
         //instance->dtimer = HW_SDIO_DATATIMEOUT;
-        res |= HAL_SDMMC_SET_TIMEOUT(instance, sdio->cmd_to * 5);
+        {
+            uint32_t mult = (data->flags & DATA_DIR_WRITE) ? 20U : 5U;
+            uint32_t data_to = (sdio->cmd_to <= UINT32_MAX / mult) ? (sdio->cmd_to * mult) : UINT32_MAX;
+            res |= HAL_SDMMC_SET_TIMEOUT(instance, data_to);
+        }
         //instance->dlen = size;
         res |= HAL_SDMMC_SET_DATALEN(instance, size);
         //order = get_order(data->blksize);
@@ -717,11 +722,20 @@ IRQ_MASK:
         }
 #else
         if (data->flags & DATA_DIR_WRITE)
-            dma_res = HAL_DMA_PollForTransfer(&sdio->dma.handle_tx, HAL_DMA_FULL_TRANSFER, 1000);
+            dma_res = HAL_DMA_PollForTransfer(&sdio->dma.handle_tx, HAL_DMA_FULL_TRANSFER, 2500);
         else if (data->flags & DATA_DIR_READ)
             dma_res = HAL_DMA_PollForTransfer(&sdio->dma.handle_rx, HAL_DMA_FULL_TRANSFER, 1000);
         if (HAL_OK != dma_res)
-            RT_ASSERT(0);
+        {
+            DMA_HandleTypeDef *dma = (data->flags & DATA_DIR_WRITE) ?
+                                     &sdio->dma.handle_tx : &sdio->dma.handle_rx;
+            LOG_E("SDIO DMA poll failed res=%d cmd=%d arg=0x%08x sr=0x%08x",
+                  dma_res, cmd->cmd_code, cmd->arg, HAL_SDMMC_GET_STA(instance));
+            HAL_DMA_Abort(dma);
+            rt_hw_sdio_timeout_handle(sdio);
+            data->err = -RT_ETIMEOUT;
+            cmd->err = -RT_ETIMEOUT;
+        }
 #endif
         //LOG_D("after data: 0x%08x\n",HAL_SDMMC_GET_STA(instance));
         while (count && (HAL_SDMMC_GET_STA(instance) & (HW_SDIO_IT_TXACT)))
