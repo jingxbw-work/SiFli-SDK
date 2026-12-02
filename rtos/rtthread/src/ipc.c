@@ -456,8 +456,8 @@ __ROM_USED rt_err_t rt_sem_release(rt_sem_t sem)
         rt_ipc_list_resume(&(sem->parent.suspend_thread));
         need_schedule = RT_TRUE;
     }
-    else
-        sem->value ++; /* increase value */
+    else if (sem->value < 0xFFFFU)
+        sem->value ++; /* increase value (saturate instead of wrapping 65535 -> 0) */
 
     /* enable interrupt */
     rt_hw_interrupt_enable(temp);
