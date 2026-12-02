@@ -1,6 +1,7 @@
 [submodule "middleware/bluetooth"]
 	path = middleware/bluetooth
-	url = https://github.com/OpenSiFli/SiFli-Bluetooth.git
+	url = https://github.com/jingxbw-work/SiFli-Bluetooth.git
+	branch = EPD
 [submodule "tools/SiliconSchema"]
 	path = tools/SiliconSchema
 	url = https://github.com/OpenSiFli/SiliconSchema.git
