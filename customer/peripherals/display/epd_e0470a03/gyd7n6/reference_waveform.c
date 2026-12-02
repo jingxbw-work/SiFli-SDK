@@ -11,13 +11,8 @@
 
 #define TEXT_MAX_FRAMES 64
 #define TEXT_ERASE_FRAMES 30
-#define GL16_FRAMES 44u
-#define GL16_WHITE_START 21u
-#define GL16_WHITE_END 39u
-#define GL16_ERASE_EXTRA 10u
-#define GL29_FRAMES 29u
-#define GL29_WHITE_END (GL29_FRAMES - 2u)
-#define GL29_WHITE_SHIFT 6u
+#define GL29_WHITE_SHIFT_MAX 6u
+#define FAST_ERASE_MAX_FRAMES 64u
 /* Strictly zero-DC bipolar fast defaults (W->B net == -(B->W net)):
  *   DU_FAST:  12B (+12) vs 2B+14W (-12) -> cycle net DC = 0
  *   A2_ULTRA:  4B (+4)  vs 3B+7W  (-4)  -> cycle net DC = 0 */
@@ -53,35 +48,55 @@ static uint8_t a2_b_cfg = FAST_A2_B_DEFAULT;
 static uint8_t a2_w_cfg = FAST_A2_W_DEFAULT;
 static uint8_t a2_pre_cfg = FAST_A2_PRE_DEFAULT;
 static uint8_t active_fast_b, active_fast_w, active_fast_pre, active_fast_frames;
-static uint8_t fast_erase0_net;
+static uint8_t erase_white_end, fast_white_end, fast_erase0_net;
 static bool gl_fast_bw_preshake = true;
 /* Prepared before HV; four two-bit drive codes share each cached byte. */
 static uint8_t text_luts[TEXT_MAX_FRAMES][256 / 4];
 static uint32_t text_frames;
 L2_RET_BSS_SECT_BEGIN(epd_gl16)
 static uint8_t gray_repaint[256] L2_RET_BSS_SECT(epd_gl16);
+static uint8_t gray_repaint_slot[15] L2_RET_BSS_SECT(epd_gl16);
 static erase_pulse_t erase[15] L2_RET_BSS_SECT(epd_gl16);
 static erase_pulse_t fast_erase[15] L2_RET_BSS_SECT(epd_gl16);
-static uint32_t fast_draw_hold[15] L2_RET_BSS_SECT(epd_gl16);
-static uint32_t fast_draw_dark[15] L2_RET_BSS_SECT(epd_gl16);
+static uint64_t fast_draw_hold[15] L2_RET_BSS_SECT(epd_gl16);
+static uint64_t fast_draw_dark[15] L2_RET_BSS_SECT(epd_gl16);
+/* Keep calibration scratch off lcd_task's 2 KB stack (Cortex-M33 STKOF guard). */
+static uint32_t wave_raw_scratch[256] L2_RET_BSS_SECT(epd_gl16);
+static uint16_t wave_eq_mask[15][15] L2_RET_BSS_SECT(epd_gl16);
+static uint64_t fast_prewhite_scratch[15] L2_RET_BSS_SECT(epd_gl16);
+static uint64_t fast_cand_hold[15] L2_RET_BSS_SECT(epd_gl16);
+static uint64_t fast_cand_draw[15] L2_RET_BSS_SECT(epd_gl16);
+static erase_pulse_t fast_cand_erase[15] L2_RET_BSS_SECT(epd_gl16);
 L2_RET_BSS_SECT_END
 static bool fast_partial_ready, gray_repaint_ready, erase_ready, fast_erase_ready;
+static int erase_cal_zone = -1, erase_cal_mode = -1;
+static int repaint_cal_zone = -1, fast_cal_zone = -1;
+static int polish_cal_zone = -1;
+static uint8_t polish_half_cached = 18u;
+
+static int temp_zone_index(int temp_c)
+{
+    static const int8_t upper[13] = {0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 38};
+    for (int zone = 0; zone < 13; ++zone)
+        if (temp_c < upper[zone]) return zone;
+    return 13;
+}
 
 static void update_fast_erase_bw(void)
 {
-    if (!fast_erase0_net) return;
+    if (!fast_erase0_net || !fast_white_end) return;
     unsigned net = fast_erase0_net;
     if (gl_fast_bw_preshake)
     {
-        unsigned white_count = (GL29_WHITE_END - 1u + net) / 2u;
-        fast_erase[0].white_start = (uint8_t)(GL29_WHITE_END - white_count);
+        unsigned white_count = (fast_white_end - 1u + net) / 2u;
+        fast_erase[0].white_start = (uint8_t)(fast_white_end - white_count);
         fast_erase[0].start = (uint8_t)(fast_erase[0].white_start - (white_count - net));
     }
     else
     {
-        /* Keep the exact same net -18 erase impulse for B->W without the 4B
-         * pre-shake so pure B/W GL16_FAST frames skip 9 leading HOLD phases. */
-        fast_erase[0].white_start = (uint8_t)(GL29_WHITE_END - net);
+        /* Keep the exact same net erase impulse for B->W without the leading B
+         * pre-shake so pure B/W GL16_FAST frames skip leading HOLD phases. */
+        fast_erase[0].white_start = (uint8_t)(fast_white_end - net);
         fast_erase[0].start = fast_erase[0].white_start;
     }
 }
@@ -104,140 +119,223 @@ static uint8_t scale_fast_drive(uint8_t base, int temp_c)
     return (uint8_t)d;
 }
 
-static unsigned gray_repaint_index(unsigned gray)
+static bool prepare_gray_repaint(int temp_c)
 {
-    /* Avoid using the diagonal entry as either member of the equivalent pair. */
-    return ((gray == 6u || gray == 7u ? 5u : 7u) << 4) | gray;
-}
-
-static bool prepare_gray_repaint(void)
-{
-    uint32_t frames = waveform_bin_reader_get_frames(28, WAVE_MODE_PARTIAL);
+    uint32_t frames = waveform_bin_reader_get_frames(temp_c, WAVE_MODE_PARTIAL);
     if (!frames) return false;
-    uint32_t raw[256];
-    /* In this BIN, the 6 and 7 source levels have identical sequences for
-     * these targets. Use the 4 and 5 pair for targets 6 and 7. */
+    for (unsigned gray = 0; gray < 15u; ++gray)
+    {
+        for (unsigned a = 0; a < 15u; ++a)
+        {
+            uint16_t mask = 0u;
+            if (a != gray)
+            {
+                for (unsigned b = a + 1u; b < 15u; ++b)
+                    if (b != gray) mask |= (uint16_t)(1u << b);
+            }
+            wave_eq_mask[gray][a] = mask;
+        }
+    }
     for (uint32_t frame = 0; frame < frames; ++frame)
     {
-        waveform_bin_reader_fill_lut(raw, frame);
-        for (unsigned gray = 0; gray < 15; ++gray)
+        waveform_bin_reader_fill_lut(wave_raw_scratch, frame);
+        for (unsigned gray = 0; gray < 15u; ++gray)
         {
-            unsigned index = gray_repaint_index(gray);
-            if (((raw[index] ^ raw[index - 16u]) & (3u << 3)) != 0) return false;
-        }
-    }
-    for (unsigned i = 0; i < 256; ++i) gray_repaint[i] = (uint8_t)i;
-    for (unsigned gray = 0; gray < 15; ++gray)
-    {
-        unsigned index = gray_repaint_index(gray);
-        gray_repaint[index] = (uint8_t)(index - 16u);
-        gray_repaint[gray * 17u] = (uint8_t)index;
-    }
-    return true;
-}
-
-static bool prepare_balanced_erase(void)
-{
-    if (waveform_bin_reader_get_frames(28, WAVE_MODE_PARTIAL) != GL16_FRAMES) return false;
-    uint32_t raw[256];
-    uint8_t dark_start[15];
-    for (unsigned gray = 0; gray < 15; ++gray) dark_start[gray] = GL16_WHITE_START;
-    for (unsigned frame = 0; frame < GL16_FRAMES; ++frame)
-    {
-        waveform_bin_reader_fill_lut(raw, frame);
-        for (unsigned gray = 0; gray < 15; ++gray)
-        {
-            unsigned code = (raw[(gray << 4) | 15u] >> 3) & 3u;
-            if (frame < GL16_WHITE_START)
+            uint8_t codes[15];
+            for (unsigned s = 0; s < 15u; ++s)
+                codes[s] = (uint8_t)((wave_raw_scratch[(s << 4) | gray] >> 3) & 3u);
+            for (unsigned a = 0; a < 14u; ++a)
             {
-                if (code == 1u && dark_start[gray] == GL16_WHITE_START)
-                    dark_start[gray] = frame;
-                if (code != (frame >= dark_start[gray] ? 1u : 0u)) return false;
+                uint16_t mask = wave_eq_mask[gray][a];
+                if (!mask) continue;
+                uint8_t ca = codes[a];
+                for (unsigned b = a + 1u; b < 15u; ++b)
+                    if ((mask & (uint16_t)(1u << b)) && codes[b] != ca)
+                        mask &= (uint16_t)~(1u << b);
+                wave_eq_mask[gray][a] = mask;
             }
-            else if (code != (frame < GL16_WHITE_END ? 2u : 0u)) return false;
         }
     }
-    /* Extend both polarities by the same count, using the leading HOLD phases.
-     * Scale the extra drive down for lighter source grays. */
-    for (unsigned gray = 0; gray < 15; ++gray)
+    for (unsigned i = 0; i < 256u; ++i) gray_repaint[i] = (uint8_t)i;
+    for (unsigned gray = 0; gray < 15u; ++gray)
     {
-        unsigned extra = ((15u - gray) * GL16_ERASE_EXTRA + 7u) / 15u;
-        if (extra * 2u > dark_start[gray]) extra = dark_start[gray] / 2u;
-        erase[gray].start = dark_start[gray] - 2u * extra;
-        erase[gray].white_start = GL16_WHITE_START - extra;
+        /* Prefer the classic (6,7) / (4,5) pairs when identical in this zone. */
+        unsigned pref_a = (gray == 6u || gray == 7u) ? 4u : 6u;
+        unsigned pref_b = pref_a + 1u;
+        unsigned chosen_a = 15u, chosen_b = 15u;
+        if (wave_eq_mask[gray][pref_a] & (uint16_t)(1u << pref_b))
+        {
+            chosen_a = pref_a;
+            chosen_b = pref_b;
+        }
+        else
+        {
+            for (unsigned a = 0; a < 14u && chosen_a == 15u; ++a)
+            {
+                uint16_t mask = wave_eq_mask[gray][a];
+                if (!mask) continue;
+                for (unsigned b = a + 1u; b < 15u; ++b)
+                    if (mask & (uint16_t)(1u << b)) { chosen_a = a; chosen_b = b; break; }
+            }
+        }
+        if (chosen_a == 15u) return false;
+        uint8_t slot = (uint8_t)((chosen_b << 4) | gray);
+        gray_repaint_slot[gray] = slot;
+        gray_repaint[slot] = (uint8_t)((chosen_a << 4) | gray);
+        gray_repaint[gray * 17u] = slot;
     }
     return true;
 }
 
-static bool prepare_fast_erase(void)
+static bool prepare_balanced_erase(int temp_c, int mode)
 {
-    if (waveform_bin_reader_get_frames(28, (WAVE_TABLE_MODE_T)EPD_WAVE_GL16_FAST) != GL29_FRAMES)
-        return false;
+    uint32_t frames = waveform_bin_reader_get_frames(temp_c, (WAVE_TABLE_MODE_T)mode);
+    if (frames < 10u || frames > 255u) return false;
+    uint32_t white_end = frames - 2u; /* Preserve 2 trailing 0 V discharge HOLD phases. */
+    uint16_t dark[15] = {0}, white[15] = {0};
+    for (uint32_t frame = 0; frame < frames; ++frame)
+    {
+        waveform_bin_reader_fill_lut(wave_raw_scratch, frame);
+        for (unsigned gray = 0; gray < 15u; ++gray)
+        {
+            unsigned code = (wave_raw_scratch[(gray << 4) | 15u] >> 3) & 3u;
+            if (code == 3u || (code && frame >= white_end)) return false;
+            dark[gray] += (uint16_t)(code == 1u);
+            white[gray] += (uint16_t)(code == 2u);
+        }
+    }
+    unsigned net[15];
+    for (unsigned gray = 0; gray < 15u; ++gray)
+    {
+        if (white[gray] <= dark[gray]) return false;
+        net[gray] = (unsigned)(white[gray] - dark[gray]);
+    }
+    /* Extend both polarities equally over unused leading/trailing HOLD slots
+     * while preserving each gray's exact vendor net white drive (strict 0 DC). */
+    unsigned max_dark0 = (white_end - net[0]) / 2u;
+    unsigned target_dark0 = (net[0] * 2u + 1u) / 3u;
+    if (max_dark0 > target_dark0) max_dark0 = target_dark0;
+    for (unsigned gray = 0; gray < 15u; ++gray)
+    {
+        unsigned extra = (max_dark0 * (20u - gray) + 10u) / 20u;
+        if (gray == 14u && extra > max_dark0 / 4u)
+            extra = max_dark0 / 4u;
+        else if (gray >= 12u && extra > max_dark0 / 3u)
+            extra = max_dark0 / 3u;
+        unsigned d = (unsigned)dark[gray] + extra;
+        unsigned limit = (white_end - net[gray]) / 2u;
+        if (d > limit) d = limit;
+        unsigned w = d + net[gray];
+        erase[gray].white_start = (uint8_t)(white_end - w);
+        erase[gray].start = (uint8_t)(erase[gray].white_start - d);
+    }
+    erase_white_end = (uint8_t)white_end;
+    return true;
+}
 
-    uint32_t raw[256];
+static bool prepare_fast_erase(int temp_c)
+{
+    uint32_t frames = waveform_bin_reader_get_frames(temp_c, (WAVE_TABLE_MODE_T)EPD_WAVE_GL16_FAST);
+    if (frames < 8u || frames > FAST_ERASE_MAX_FRAMES) return false;
+
     uint8_t dark[15] = {0}, white[15] = {0};
     uint8_t draw_start[15];
-    uint32_t prewhite[15] = {0};
-    for (unsigned gray = 0; gray < 15; ++gray) draw_start[gray] = GL29_FRAMES;
-    for (unsigned frame = 0; frame < GL29_FRAMES; ++frame)
+    uint32_t last_e = 0u;
+    for (unsigned gray = 0; gray < 15u; ++gray)
     {
-        waveform_bin_reader_fill_lut(raw, frame);
-        for (unsigned gray = 0; gray < 15; ++gray)
+        draw_start[gray] = (uint8_t)frames;
+        fast_prewhite_scratch[gray] = 0u;
+    }
+    for (uint32_t frame = 0; frame < frames; ++frame)
+    {
+        waveform_bin_reader_fill_lut(wave_raw_scratch, frame);
+        for (unsigned gray = 0; gray < 15u; ++gray)
         {
-            unsigned code = (raw[(gray << 4) | 15u] >> 3) & 3u;
-            if (code == 3u || (code && frame >= GL29_WHITE_END)) return false;
-            dark[gray] += code == 1u;
-            white[gray] += code == 2u;
+            unsigned code = (wave_raw_scratch[(gray << 4) | 15u] >> 3) & 3u;
+            if (code == 3u) return false;
+            if (code) last_e = frame;
+            dark[gray] += (uint8_t)(code == 1u);
+            white[gray] += (uint8_t)(code == 2u);
 
-            code = (raw[0xf0u | gray] >> 3) & 3u;
-            if (draw_start[gray] != GL29_FRAMES) continue;
-            if (code == 1u) draw_start[gray] = frame;
-            else if (code == 2u) prewhite[gray] |= 1u << frame;
+            code = (wave_raw_scratch[0xf0u | gray] >> 3) & 3u;
+            if (draw_start[gray] != frames) continue;
+            if (code == 1u) draw_start[gray] = (uint8_t)frame;
+            else if (code == 2u) fast_prewhite_scratch[gray] |= 1ull << frame;
             else if (code == 3u) return false;
         }
     }
+    uint32_t white_end = (last_e + 2u < frames) ? (frames - 2u) : (frames - 1u);
+    if (last_e >= white_end) return false;
 
-    /* Shift the white endpoint by the same amount on entry and departure,
-     * so every closed path through the gray levels retains its net drive. */
-    for (unsigned gray = 0; gray < 15; ++gray)
+    /* Shift the white endpoint by the same constant across all 15 grays on
+     * entry and departure so every closed gray cycle keeps exact zero DC. */
+    for (int shift = (int)GL29_WHITE_SHIFT_MAX; shift >= 0; --shift)
     {
-        if (white[gray] <= dark[gray]) return false;
-        unsigned net = white[gray] - dark[gray] + GL29_WHITE_SHIFT;
-        /* Use the first phase for mid/light gray edges to fit one more
-         * balanced pair where the net drive leaves room. */
-        unsigned lead_hold = gray < 7u ? 1u : 0u;
-        unsigned white_count = (GL29_WHITE_END - lead_hold + net) / 2u;
-        /* Avoid darkening faint edges with a longer reverse pulse. */
-        if (gray >= 9u && white_count > net + 8u)
-            white_count = net + 8u;
-        if (white_count < white[gray] || net > white_count || draw_start[gray] >= GL29_WHITE_END)
-            return false;
-        fast_erase[gray].white_start = GL29_WHITE_END - white_count;
-        fast_erase[gray].start = fast_erase[gray].white_start - (white_count - net);
-        if (gray == 0u) fast_erase0_net = (uint8_t)net;
+        bool ok = true;
+        for (unsigned gray = 0; gray < 15u; ++gray)
+        {
+            fast_cand_hold[gray] = 0u;
+            fast_cand_draw[gray] = 0u;
+            if (white[gray] <= dark[gray]) { ok = false; break; }
+            unsigned net = (unsigned)(white[gray] - dark[gray]) + (unsigned)shift;
+            unsigned lead_hold = gray < 7u ? 1u : 0u;
+            unsigned white_count = (white_end - lead_hold + net) / 2u;
+            unsigned cap = net + 8u;
+            if (cap < white[gray]) cap = white[gray];
+            if (gray >= 9u && white_count > cap) white_count = cap;
+            if (white_count < white[gray])
+            {
+                white_count = (white_end + net) / 2u;
+                if (gray >= 9u && white_count > cap) white_count = cap;
+            }
+            if (white_count < white[gray] || net > white_count ||
+                2u * white_count - net > white_end)
+            {
+                ok = false;
+                break;
+            }
+            fast_cand_erase[gray].white_start = (uint8_t)(white_end - white_count);
+            fast_cand_erase[gray].start = (uint8_t)(fast_cand_erase[gray].white_start - (white_count - net));
 
-        unsigned remaining = GL29_WHITE_SHIFT;
-        uint32_t hold = 0, draw = 0;
-        for (unsigned frame = draw_start[gray]; frame-- > 0 && remaining;)
-        {
-            uint32_t bit = 1u << frame;
-            if (!(prewhite[gray] & bit)) continue;
-            hold |= bit;
-            --remaining;
+            if (shift > 0)
+            {
+                if (draw_start[gray] >= white_end) { ok = false; break; }
+                unsigned remaining = (unsigned)shift;
+                uint64_t hold = 0u, draw = 0u;
+                for (unsigned frame = draw_start[gray]; frame-- > 0 && remaining;)
+                {
+                    uint64_t bit = 1ull << frame;
+                    if (!(fast_prewhite_scratch[gray] & bit)) continue;
+                    hold |= bit;
+                    --remaining;
+                }
+                for (unsigned frame = draw_start[gray]; frame-- > 1 && remaining;)
+                {
+                    uint64_t bit = 1ull << frame;
+                    if ((fast_prewhite_scratch[gray] & bit) && !(hold & bit)) continue;
+                    draw |= bit;
+                    --remaining;
+                }
+                if (remaining) { ok = false; break; }
+                fast_cand_hold[gray] = hold;
+                fast_cand_draw[gray] = draw;
+            }
         }
-        for (unsigned frame = draw_start[gray]; frame-- > 1 && remaining;)
+        if (ok)
         {
-            uint32_t bit = 1u << frame;
-            if ((prewhite[gray] & bit) && !(hold & bit)) continue;
-            draw |= bit;
-            --remaining;
+            for (unsigned gray = 0; gray < 15u; ++gray)
+            {
+                fast_erase[gray] = fast_cand_erase[gray];
+                fast_draw_hold[gray] = fast_cand_hold[gray];
+                fast_draw_dark[gray] = fast_cand_draw[gray];
+            }
+            fast_white_end = (uint8_t)white_end;
+            fast_erase0_net = (uint8_t)((unsigned)(white[0] - dark[0]) + (unsigned)shift);
+            update_fast_erase_bw();
+            return true;
         }
-        if (remaining) return false;
-        fast_draw_hold[gray] = hold;
-        fast_draw_dark[gray] = draw;
     }
-    update_fast_erase_bw();
-    return true;
+    return false;
 }
 
 static void apply_erase(uint32_t *lut, uint32_t frame, unsigned end, const erase_pulse_t *pulses)
@@ -255,8 +353,8 @@ static void apply_erase(uint32_t *lut, uint32_t frame, unsigned end, const erase
 
 const uint8_t *epd_wave_gray_repaint_indices(void)
 {
-    bool calibrated_gl16 = wave_temp_c >= 24 && wave_temp_c < 38;
-    return selected_mode == WAVE_MODE_PARTIAL && gray_repaint_ready && calibrated_gl16 ?
+    return selected_mode == WAVE_MODE_PARTIAL && gray_repaint_ready &&
+           repaint_cal_zone == temp_zone_index(wave_temp_c) ?
            gray_repaint : NULL;
 }
 
@@ -269,7 +367,7 @@ static void text_lut_set(uint32_t frame, unsigned index, unsigned code)
 
 static int prepare_text(void)
 {
-    uint32_t raw[256], gray_frames, du_frames, f, i;
+    uint32_t gray_frames, du_frames, f, i;
     unsigned white_count[16] = {0}, black_count = 0;
     uint8_t white_code = 0, black_code = 0;
     int white_done = 0, black_done = 0;
@@ -280,12 +378,12 @@ static int prepare_text(void)
         return -RT_ERROR;
     for (f = 0; f < gray_frames; ++f)
     {
-        waveform_bin_reader_fill_lut(raw, f);
+        waveform_bin_reader_fill_lut(wave_raw_scratch, f);
         for (i = 0; i < 256; ++i)
         {
             unsigned old = i >> 4, next = i & 15;
             text_lut_set(f, i, old == next || next == 0 || next == 15
-                              ? 0 : ((raw[i] >> 3) & 3));
+                              ? 0 : ((wave_raw_scratch[i] >> 3) & 3));
         }
     }
 
@@ -294,9 +392,9 @@ static int prepare_text(void)
     for (f = 0; f < du_frames; ++f)
     {
         uint8_t white, black;
-        waveform_bin_reader_fill_lut(raw, f);
-        white = (raw[0x0f] >> 3) & 3;
-        black = (raw[0xf0] >> 3) & 3;
+        waveform_bin_reader_fill_lut(wave_raw_scratch, f);
+        white = (wave_raw_scratch[0x0f] >> 3) & 3;
+        black = (wave_raw_scratch[0xf0] >> 3) & 3;
         if (!f)
         {
             white_code = white; black_code = black;
@@ -310,8 +408,8 @@ static int prepare_text(void)
         if (black) ++black_count;
         for (i = 0; i < 16; ++i)
         {
-            unsigned b = (raw[i << 4] >> 3) & 3;
-            unsigned w = (raw[(i << 4) | 15] >> 3) & 3;
+            unsigned b = (wave_raw_scratch[i << 4] >> 3) & 3;
+            unsigned w = (wave_raw_scratch[(i << 4) | 15] >> 3) & 3;
             if ((b && b != black_code) || (w && w != white_code)) return -RT_ERROR;
             if (i) text_lut_set(f, i << 4, b);
             if (w) ++white_count[i];
@@ -330,6 +428,8 @@ static int prepare_text(void)
     return 0;
 }
 
+static void refresh_polish_half(int temp_c);
+
 void ref57_wave_init(void)
 {
     text_frames = 0;
@@ -342,13 +442,20 @@ void ref57_wave_init(void)
     a2_w_cfg = FAST_A2_W_DEFAULT;
     a2_pre_cfg = FAST_A2_PRE_DEFAULT;
     active_fast_b = active_fast_w = active_fast_pre = active_fast_frames = 0;
-    fast_erase0_net = 0;
+    erase_white_end = fast_white_end = fast_erase0_net = 0;
+    erase_cal_zone = erase_cal_mode = repaint_cal_zone = fast_cal_zone = polish_cal_zone = -1;
+    polish_half_cached = 18u;
     gl_fast_bw_preshake = true;
     ready = waveform_bin_reader_init(CUSTOM_EPD_WAVE_TABLE_SIZE) == 0;
-    fast_partial_ready = ready && waveform_bin_reader_get_frames(28, (WAVE_TABLE_MODE_T)EPD_WAVE_GL16_FAST);
-    gray_repaint_ready = ready && prepare_gray_repaint();
-    erase_ready = ready && prepare_balanced_erase();
-    fast_erase_ready = fast_partial_ready && prepare_fast_erase();
+    fast_partial_ready = ready && waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)EPD_WAVE_GL16_FAST);
+    int z = temp_zone_index(wave_temp_c);
+    if (ready) refresh_polish_half(wave_temp_c);
+    gray_repaint_ready = ready && prepare_gray_repaint(wave_temp_c);
+    if (ready) repaint_cal_zone = z;
+    erase_ready = ready && prepare_balanced_erase(wave_temp_c, WAVE_MODE_PARTIAL);
+    if (ready) { erase_cal_zone = z; erase_cal_mode = WAVE_MODE_PARTIAL; }
+    fast_erase_ready = fast_partial_ready && prepare_fast_erase(wave_temp_c);
+    if (fast_partial_ready) fast_cal_zone = z;
 }
 
 void ref57_wave_set_temperature(int temp_c)
@@ -408,26 +515,36 @@ bool ref57_wave_mode_partial_diag_zero(int mode)
            mode == EPD_WAVE_TEXT || mode == EPD_WAVE_DU_FAST || mode == EPD_WAVE_A2_ULTRA;
 }
 
-uint8_t ref57_wave_polish_half_phases(void)
+static void refresh_polish_half(int temp_c)
 {
-    if (!ready) return 18u;
-    uint32_t fr = waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)0);
-    uint32_t raw[256];
+    uint32_t fr = waveform_bin_reader_get_frames(temp_c, (WAVE_TABLE_MODE_T)0);
     unsigned nb = 0u, nw = 0u;
     for (uint32_t f = 0; f < fr; ++f)
     {
-        waveform_bin_reader_fill_lut(raw, f);
-        unsigned code = (raw[0xffu] >> 3) & 3u;
+        waveform_bin_reader_fill_lut(wave_raw_scratch, f);
+        unsigned code = (wave_raw_scratch[0xffu] >> 3) & 3u;
         if (code == 1u) ++nb;
         else if (code == 2u) ++nw;
     }
-    if (selected_mode == 0 || selected_mode == 1 || selected_mode == 3 ||
-        selected_mode == EPD_WAVE_GL16_FAST || selected_mode == WAVE_MODE_PARTIAL)
-        (void)waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)selected_mode);
     unsigned half = nb < nw ? nb : nw;
     if (half < 6u) half = 18u;
     if (half > 72u) half = 72u;
-    return (uint8_t)half;
+    polish_half_cached = (uint8_t)half;
+    polish_cal_zone = temp_zone_index(temp_c);
+}
+
+uint8_t ref57_wave_polish_half_phases(void)
+{
+    if (!ready) return 18u;
+    int z = temp_zone_index(wave_temp_c);
+    if (polish_cal_zone != z)
+    {
+        refresh_polish_half(wave_temp_c);
+        if (selected_mode == 0 || selected_mode == 1 || selected_mode == 3 ||
+            selected_mode == EPD_WAVE_GL16_FAST || selected_mode == WAVE_MODE_PARTIAL)
+            (void)waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)selected_mode);
+    }
+    return polish_half_cached;
 }
 
 int ref57_wave_prepare_mode(int mode)
@@ -473,6 +590,35 @@ int ref57_wave_prepare_mode(int mode)
         mode != EPD_WAVE_GL16_FAST && mode != WAVE_MODE_PARTIAL && mode != EPD_WAVE_TEXT)
         return -RT_EINVAL;
     selected_mode = mode;
+    if (mode == WAVE_MODE_PARTIAL || mode == WAVE_MODE_FULL)
+    {
+        int z = temp_zone_index(wave_temp_c);
+        bool recal = false;
+        if (erase_cal_zone != z || erase_cal_mode != mode)
+        {
+            erase_ready = prepare_balanced_erase(wave_temp_c, mode);
+            erase_cal_zone = z;
+            erase_cal_mode = mode;
+            recal = true;
+        }
+        if (mode == WAVE_MODE_PARTIAL && repaint_cal_zone != z)
+        {
+            gray_repaint_ready = prepare_gray_repaint(wave_temp_c);
+            repaint_cal_zone = z;
+            recal = true;
+        }
+        if (recal) (void)waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)mode);
+    }
+    else if (mode == EPD_WAVE_GL16_FAST)
+    {
+        int z = temp_zone_index(wave_temp_c);
+        if (fast_cal_zone != z)
+        {
+            fast_erase_ready = prepare_fast_erase(wave_temp_c);
+            fast_cal_zone = z;
+            (void)waveform_bin_reader_get_frames(wave_temp_c, (WAVE_TABLE_MODE_T)mode);
+        }
+    }
     return mode == EPD_WAVE_TEXT ? prepare_text() : 0;
 }
 
@@ -548,22 +694,21 @@ WAVE_HOT void ref57_wave_fill_lut(uint32_t *lut, uint32_t frame_num)
         return;
     }
     waveform_bin_reader_fill_lut(lut, frame_num);
-    bool calibrated_gl16 = wave_temp_c >= 24 && wave_temp_c < 38;
-    bool calibrated_gl29 = wave_temp_c >= 21 && wave_temp_c < 38;
+    int z = temp_zone_index(wave_temp_c);
     const uint8_t *indices = epd_wave_gray_repaint_indices();
     if (indices)
     {
         for (unsigned gray = 0; gray < 15; ++gray)
-            lut[gray_repaint_index(gray)] = lut[gray * 17u];
+            lut[gray_repaint_slot[gray]] = lut[gray * 17u];
     }
     if ((selected_mode == WAVE_MODE_PARTIAL || selected_mode == WAVE_MODE_FULL) &&
-        erase_ready && calibrated_gl16)
-        apply_erase(lut, frame_num, GL16_WHITE_END, erase);
+        erase_ready && erase_cal_zone == z && erase_cal_mode == selected_mode)
+        apply_erase(lut, frame_num, erase_white_end, erase);
     else if (selected_mode == EPD_WAVE_GL16_FAST && fast_erase_ready &&
-             calibrated_gl29 && frame_num < GL29_WHITE_END)
+             fast_cal_zone == z && frame_num < fast_white_end)
     {
-        apply_erase(lut, frame_num, GL29_WHITE_END, fast_erase);
-        uint32_t bit = 1u << frame_num;
+        apply_erase(lut, frame_num, fast_white_end, fast_erase);
+        uint64_t bit = 1ull << frame_num;
         for (unsigned gray = 0; gray < 15; ++gray)
         {
             if (fast_draw_dark[gray] & bit) lut[0xf0u | gray] = 1u << 3;

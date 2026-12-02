@@ -118,8 +118,7 @@ uint32_t epd_wave_table_get_frames(int temperature, EpdDrawMode mode)
             if (mode == EPD_DRAW_MODE_A2) selected = EPD_WAVE_A2_ULTRA;
             else if (mode == EPD_DRAW_MODE_FAST) selected = EPD_WAVE_DU_FAST;
             else if (mode == EPD_DRAW_MODE_INPUT) selected = 1;
-            else if (mode == EPD_DRAW_MODE_PARTIAL) selected = EPD_WAVE_GL16_FAST;
-            else selected = WAVE_MODE_PARTIAL;
+            else selected = EPD_WAVE_GL16_FAST;
         }
     }
     /* Commit the cadence only after all panel scans complete successfully. */
