@@ -7,11 +7,16 @@
 #ifndef SIFLI_RESAMPLE
 #define SIFLI_RESAMPLE 1
 
-
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define SIFLI_RESAMPLE_TAPS      32u
+#define SIFLI_RESAMPLE_HALF_TAPS (SIFLI_RESAMPLE_TAPS / 2u)
+#define SIFLI_RESAMPLE_HIST      (SIFLI_RESAMPLE_TAPS - 1u)
+#define SIFLI_RESAMPLE_PHASES    32u
 
 typedef struct
 {
@@ -26,6 +31,14 @@ typedef struct
     int16_t  last_left;
     int16_t  last_right;
     uint8_t  channels;
+    uint32_t step_num;
+    uint32_t step_den;
+    uint32_t step_int;
+    uint32_t step_rem;
+    uint32_t phase_int;
+    uint32_t phase_rem;
+    int16_t *table;
+    int16_t  history[SIFLI_RESAMPLE_HIST * 2u];
 } sifli_resample_t;
 
 uint32_t sifli_resample_process(sifli_resample_t *p, int16_t *src, uint32_t src_bytes, uint8_t is_last_packet);
