@@ -18,14 +18,8 @@ static pAESCallback done_cb = NULL;
 static rt_sem_t aes_sema = NULL;
 static volatile uint8_t aes_api_mode = 0;
 
-static int AES_Init(void);
-
 static void Lock(void)
 {
-    if (aes_sema == NULL)
-    {
-        AES_Init();
-    }
     RT_ASSERT(aes_sema != NULL);
 
 #ifdef RT_USING_PM
@@ -34,7 +28,7 @@ static void Lock(void)
 #endif  /* RT_USING_PM */
 
     rt_err_t err;
-    err = rt_sem_take(aes_sema, rt_tick_from_millisecond(5000));
+    err = rt_sem_take(aes_sema, rt_tick_from_millisecond(1000));
     RT_ASSERT(RT_EOK == err);
 }
 
@@ -53,17 +47,6 @@ static void Unlock(void)
 
 }
 
-void drv_aes_lock(void)
-{
-    Lock();
-    aes_api_mode = POLLING_MODE;
-}
-
-void drv_aes_unlock(void)
-{
-    Unlock();
-}
-
 void AES_IRQHandler(void)
 {
     /* enter interrupt */
@@ -78,7 +61,7 @@ void AES_IRQHandler(void)
         HAL_AES_IRQHandler();
         HAL_HASH_IRQHandler();
     }
-    if ((POLLING_MODE != aes_api_mode) && (aes_sema != NULL) && (0 == aes_sema->value))
+    if (0 == aes_sema->value)
     {
         /* not locked before as HAL API is used directly */
         Unlock();

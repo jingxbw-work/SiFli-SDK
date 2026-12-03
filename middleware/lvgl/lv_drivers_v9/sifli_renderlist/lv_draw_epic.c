@@ -18,6 +18,7 @@
 #include "lv_epic_utils.h"
 
 #include "lv_display_private.h"
+#include "lv_refr_private.h"
 
 /*********************
  *      DEFINES
@@ -571,7 +572,7 @@ static bool offscreen_layer_has_pending_work(void)
 // Internal submit function: build EPIC message and submit, supports render-to-buffer or direct-to-LCD
 static int render_list_submit_internal(drv_epic_render_list_t rl, drv_epic_render_buf *render_buf,
                                        uint32_t render_type, drv_epic_render_cb render_done_cb,
-                                       void *render_user_data)
+                                       void *render_user_data, const lv_area_t *dirty_area)
 {
     if (rl == NULL || render_buf == NULL)
     {
@@ -610,16 +611,26 @@ static int render_list_submit_internal(drv_epic_render_list_t rl, drv_epic_rende
             return -1;
         }
 
-        msg.content.rd.area.x0 = disp->offset_x;
-        msg.content.rd.area.y0 = disp->offset_y;
-        msg.content.rd.area.x1 = (int16_t)(disp->offset_x + disp->hor_res - 1);
-        msg.content.rd.area.y1 = (int16_t)(disp->offset_y + disp->ver_res - 1);
+        if (dirty_area != NULL && dirty_area->x1 <= dirty_area->x2 && dirty_area->y1 <= dirty_area->y2)
+        {
+            msg.content.rd.area.x0 = (int16_t)(dirty_area->x1 - disp->offset_x);
+            msg.content.rd.area.y0 = (int16_t)(dirty_area->y1 - disp->offset_y);
+            msg.content.rd.area.x1 = (int16_t)(dirty_area->x2 - disp->offset_x);
+            msg.content.rd.area.y1 = (int16_t)(dirty_area->y2 - disp->offset_y);
+        }
+        else
+        {
+            msg.content.rd.area.x0 = disp->offset_x;
+            msg.content.rd.area.y0 = disp->offset_y;
+            msg.content.rd.area.x1 = (int16_t)(disp->offset_x + lv_display_get_horizontal_resolution(disp) - 1);
+            msg.content.rd.area.y1 = (int16_t)(disp->offset_y + lv_display_get_vertical_resolution(disp) - 1);
 #ifdef LV_USE_PARTIAL_REFRESH
-        msg.content.rd.area.x0 = render_list_ctx.frame.refresh_area.x1 + disp->offset_x;
-        msg.content.rd.area.y0 = render_list_ctx.frame.refresh_area.y1 + disp->offset_y;
-        msg.content.rd.area.x1 = render_list_ctx.frame.refresh_area.x2 + disp->offset_x;
-        msg.content.rd.area.y1 = render_list_ctx.frame.refresh_area.y2 + disp->offset_y;
+            msg.content.rd.area.x0 = render_list_ctx.frame.refresh_area.x1 + disp->offset_x;
+            msg.content.rd.area.y0 = render_list_ctx.frame.refresh_area.y1 + disp->offset_y;
+            msg.content.rd.area.x1 = render_list_ctx.frame.refresh_area.x2 + disp->offset_x;
+            msg.content.rd.area.y1 = render_list_ctx.frame.refresh_area.y2 + disp->offset_y;
 #endif
+        }
 
         msg.content.rd.usr_data = disp;
         msg.content.rd.partial_done_cb = main_frame_render_done_callback;
@@ -684,13 +695,13 @@ static void render_list_flush_layer(void)
         rt_exit_critical();
         ret = render_list_submit_internal(rl, &render_list_ctx.layer.active.buf,
                                           EPIC_MSG_RENDER_TO_BUF,
-                                          offscreen_layer_render_done_callback, owner);
+                                          offscreen_layer_render_done_callback, owner, NULL);
         RT_ASSERT(ret == 0);
     }
     else
     {
         ret = render_list_submit_internal(rl, &render_list_ctx.layer.active.buf,
-                                          EPIC_MSG_RENDER_TO_BUF, sub_layer_render_done_callback, NULL);
+                                          EPIC_MSG_RENDER_TO_BUF, sub_layer_render_done_callback, NULL, NULL);
     }
     if (ret != 0)
     {
@@ -764,7 +775,9 @@ int render_list_create_main_frame(lv_display_t *disp)
 
     if (display_cf == LV_COLOR_FORMAT_UNKNOWN)
     {
-#if LV_COLOR_DEPTH == 16
+#if LV_COLOR_DEPTH == 8
+        display_cf = LV_COLOR_FORMAT_L8;
+#elif LV_COLOR_DEPTH == 16
         display_cf = LV_COLOR_FORMAT_RGB565;
 #elif LV_COLOR_DEPTH == 24
         display_cf = LV_COLOR_FORMAT_RGB888;
@@ -776,14 +789,17 @@ int render_list_create_main_frame(lv_display_t *disp)
 #endif
     }
 
-    render_list_ctx.frame.active.buf.cf = lv_img_2_epic_cf(display_cf);
+    int32_t disp_hor_res = lv_display_get_horizontal_resolution(disp);
+    int32_t disp_ver_res = lv_display_get_vertical_resolution(disp);
+
+    render_list_ctx.frame.active.buf.cf = lv_disp_cf_2_epic_cf(display_cf);
     render_list_ctx.frame.active.buf.data = (uint8_t *)0xCCCCCCCC;
     render_list_ctx.frame.active.buf.area.x0 = 0;
     render_list_ctx.frame.active.buf.area.y0 = 0;
-    render_list_ctx.frame.active.buf.area.x1 = (int16_t)(disp->hor_res - 1);
-    render_list_ctx.frame.active.buf.area.y1 = (int16_t)(disp->ver_res - 1);
+    render_list_ctx.frame.active.buf.area.x1 = (int16_t)(disp_hor_res - 1);
+    render_list_ctx.frame.active.buf.area.y1 = (int16_t)(disp_ver_res - 1);
 
-    EPIC_AreaTypeDef ow_area = {0, 0, (int16_t)(disp->hor_res - 1), (int16_t)(disp->ver_res - 1)};
+    EPIC_AreaTypeDef ow_area = {0, 0, (int16_t)(disp_hor_res - 1), (int16_t)(disp_ver_res - 1)};
 
     render_list_ctx.frame.active.rl = drv_epic_alloc_render_list(&render_list_ctx.frame.active.buf, &ow_area);
     if (render_list_ctx.frame.active.rl == NULL)
@@ -808,9 +824,39 @@ int render_list_create_main_frame(lv_display_t *disp)
     return 0;
 }
 
-// Submit main frame render list to EPIC hardware (direct draw to LCD)
-int render_list_submit_main_frame(void)
+// Discard an unsubmitted main frame render list cleanly without executing EPIC
+void render_list_discard_main_frame(void)
 {
+    if (render_list_ctx.layer.active.rl != NULL)
+    {
+        render_list_flush_layer();
+    }
+
+    drv_epic_render_list_t discard_rl = render_list_ctx.frame.active.rl;
+    if (discard_rl == NULL)
+    {
+        return;
+    }
+
+    if (discard_rl == render_list_ctx.frame.last_created)
+    {
+        render_list_ctx.frame.pending_submit = 0;
+    }
+
+    render_list_reset_frame_active();
+    render_list_release_by_handle(discard_rl);
+    drv_epic_discard_render_list(discard_rl);
+    lv_draw_epic_release_deferred_resources();
+}
+
+// Submit main frame render list to EPIC hardware for the specified dirty area (or full screen if NULL)
+int render_list_submit_main_frame_area(const lv_area_t *area)
+{
+    if (render_list_ctx.layer.active.rl != NULL)
+    {
+        render_list_flush_layer();
+    }
+
     if (render_list_ctx.frame.active.rl == NULL)
     {
         if (render_list_ctx.frame.pending_submit)
@@ -821,11 +867,11 @@ int render_list_submit_main_frame(void)
                          render_list_ctx.frame.submit_seq);
             LV_ASSERT(0);
         }
-        LV_LOG_WARN("EPIC: Main frame render list is not created, skip submit\n");
         return 0;
     }
 
     drv_epic_render_list_t submit_rl = render_list_ctx.frame.active.rl;
+    drv_epic_render_buf submit_buf = render_list_ctx.frame.active.buf;
 
     /* Clear pending_submit before async submission to prevent race condition.
        EPIC may complete and callback release before main thread clears the flag,
@@ -836,8 +882,12 @@ int render_list_submit_main_frame(void)
         render_list_ctx.frame.pending_submit = 0;
     }
 
-    int ret = render_list_submit_internal(submit_rl, &render_list_ctx.frame.active.buf,
-                                          EPIC_MSG_RENDER_DRAW, NULL, NULL);
+    int ret = render_list_submit_internal(submit_rl, &submit_buf,
+                                          EPIC_MSG_RENDER_DRAW, NULL, NULL, area);
+
+    /* Detach immediately so subsequent dirty areas in DIRECT mode can allocate a fresh RL
+       and pipeline CPU command recording with async EPIC hardware execution. */
+    render_list_reset_frame_active();
 
     if (ret == 0)
     {
@@ -850,7 +900,14 @@ int render_list_submit_main_frame(void)
                  render_list_ctx.frame.submit_seq,
                  render_list_ctx.frame.pending_submit);
     render_list_release_by_handle(submit_rl);
+    drv_epic_discard_render_list(submit_rl);
     return ret;
+}
+
+// Submit main frame render list to EPIC hardware (direct draw to LCD)
+int render_list_submit_main_frame(void)
+{
+    return render_list_submit_main_frame_area(NULL);
 }
 
 // Get current main frame render list handle
@@ -1111,11 +1168,26 @@ static int32_t dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
             void *buf = lv_draw_layer_alloc_buf(layer);
             if (buf == NULL)
             {
+                lv_draw_epic_release_deferred_resources();
+                buf = lv_draw_layer_alloc_buf(layer);
+            }
+            if (buf == NULL)
+            {
+                if (!offscreen_layer_has_pending_work())
+                {
+                    /* No other layer holds reclaimable memory: retrying forever
+                     * would livelock lv_refr. Drop this sub-layer task cleanly;
+                     * lv_draw_epic_layer skips layers with draw_buf == NULL. */
+                    LV_LOG_ERROR("EPIC: Failed to allocate layer buffer, dropping task to avoid livelock\n");
+                    t->state = LV_DRAW_TASK_STATE_FINISHED;
+                    lv_draw_dispatch_request();
+                    return 1;
+                }
                 LV_LOG_ERROR("EPIC: Failed to allocate layer buffer, returning IDLE\n");
                 return LV_DRAW_UNIT_IDLE;
             }
 
-            render_list_ctx.layer.active.buf.cf = lv_img_2_epic_cf(layer->color_format);
+            render_list_ctx.layer.active.buf.cf = lv_disp_cf_2_epic_cf(layer->color_format);
             render_list_ctx.layer.active.buf.data = buf;
             render_list_ctx.layer.active.buf.area.x0 = 0;
             render_list_ctx.layer.active.buf.area.y0 = 0;
@@ -1129,8 +1201,15 @@ static int32_t dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
             render_list_ctx.layer.active.rl = drv_epic_alloc_render_list(&render_list_ctx.layer.active.buf, &ow_area);
             if (render_list_ctx.layer.active.rl == NULL)
             {
-                LV_LOG_ERROR("EPIC: Failed to allocate layer render list, returning IDLE\n");
                 render_list_reset_layer_active();
+                if (!offscreen_layer_has_pending_work())
+                {
+                    LV_LOG_ERROR("EPIC: Failed to allocate layer render list, dropping task to avoid livelock\n");
+                    t->state = LV_DRAW_TASK_STATE_FINISHED;
+                    lv_draw_dispatch_request();
+                    return 1;
+                }
+                LV_LOG_ERROR("EPIC: Failed to allocate layer render list, returning IDLE\n");
                 return LV_DRAW_UNIT_IDLE;
             }
             render_list_ctx.layer.owner = layer;
@@ -1142,6 +1221,20 @@ static int32_t dispatch(lv_draw_unit_t *draw_unit, lv_layer_t *layer)
         if (render_list_ctx.layer.active.rl != NULL)
         {
             render_list_flush_layer();
+        }
+
+        if (render_list_ctx.frame.active.rl == NULL)
+        {
+            lv_display_t *refr_disp = lv_refr_get_disp_refreshing();
+            if (refr_disp == NULL)
+            {
+                refr_disp = render_list_ctx.display_cache.disp;
+            }
+            if (refr_disp == NULL || render_list_create_main_frame(refr_disp) != 0)
+            {
+                LV_LOG_ERROR("EPIC: Failed to create main frame render list on demand\n");
+                return LV_DRAW_UNIT_IDLE;
+            }
         }
 
         void *buf = lv_draw_layer_alloc_buf(layer);

@@ -67,12 +67,6 @@ rt_err_t drv_aes_dec_sync(AES_KeyTypeDef *cfg, AES_IOTypeDef *data);
  */
 rt_err_t drv_aes_copy_async(AES_IOTypeDef *data, pAESCallback cb);
 
-/**
- * @brief Acquire / release the shared AES_ACC + HASH_ACC hardware lock (and PM IDLE hold).
- */
-void drv_aes_lock(void);
-void drv_aes_unlock(void);
-
 /// @} drv_aes
 /// @} bsp_driver
 

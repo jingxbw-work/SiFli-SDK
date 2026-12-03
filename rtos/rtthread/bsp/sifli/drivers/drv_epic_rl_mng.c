@@ -201,10 +201,42 @@ static rt_err_t render_start(drv_epic_render_list_t list)
 }
 
 
+static void epic_dcache_invalidate_dst(const EPIC_LayerConfigTypeDef *p_dst)
+{
+#if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
+    if (!p_dst || !p_dst->data || !IS_DCACHED_RAM(p_dst->data))
+    {
+        return;
+    }
+
+    uint32_t dst_bytes = 0U;
+    uint32_t bpp = HAL_EPIC_GetColorDepth(p_dst->color_mode);
+    if (bpp > 0U && p_dst->width > 0U && p_dst->height > 0U)
+    {
+        uint32_t row_w = (p_dst->total_width >= p_dst->width) ? p_dst->total_width : p_dst->width;
+        uint64_t pixels = (uint64_t)(p_dst->height - 1U) * (uint64_t)row_w + (uint64_t)p_dst->width;
+        dst_bytes = (uint32_t)((pixels * (uint64_t)bpp + 7ULL) >> 3);
+    }
+    else
+    {
+        dst_bytes = p_dst->data_size;
+    }
+
+    if (dst_bytes > 0U)
+    {
+        /* Only invalidate the destination range written by EPIC. Whole-cache
+         * SCB_InvalidateDCache() discards unrelated dirty Write-Back PSRAM
+         * lines (such as worker stacks and heap metadata). */
+        SCB_InvalidateDCache_by_Addr(p_dst->data, (int32_t)dst_bytes);
+    }
+#else
+    (void)p_dst;
+#endif
+}
+
+
 static rt_err_t render_end(drv_epic_render_list_t list)
 {
-    SCB_InvalidateDCache();
-
 #ifdef BSP_USING_PM
     rt_pm_hw_device_stop();
     rt_pm_release(PM_SLEEP_MODE_IDLE);
@@ -568,16 +600,29 @@ static void epic_task(void *param)
                 uint32_t color_bytes = HAL_EPIC_GetColorDepth(p_dst->color_mode) >> 3;
                 uint32_t max_row;
 
+                if (!HAL_EPIC_AreaIsValid(p_invalid_area))
+                {
+                    if (p_RenderDrawctx->partial_done_cb)
+                    {
+                        p_RenderDrawctx->partial_done_cb(rl, NULL, p_RenderDrawctx->usr_data, 1);
+                    }
+                    destroy_render_list(rl);
+                    break;
+                }
+
                 if (EPIC_MSG_RENDER_DRAW == msg.id)
                 {
                     //Replace p_dst with drv_epic.buf1&2
                     p_dst->width = HAL_EPIC_AreaWidth(p_invalid_area);
                     p_dst->total_width = p_dst->width;
                     uint32_t max_buf = MIN(drv_epic.dbg_render_buf_max, p_drv_epic->buf_bytes);
+                    uint32_t align = (p_RenderDrawctx->pixel_align != 0U) ? p_RenderDrawctx->pixel_align : 1U;
                     max_row = (uint32_t)(max_buf / color_bytes) / p_dst->total_width;
-                    max_row = RT_ALIGN_DOWN(max_row, p_RenderDrawctx->pixel_align);
+                    uint32_t aligned_row = RT_ALIGN_DOWN(max_row, align);
+                    if (aligned_row > 0U) max_row = aligned_row;
+                    if (max_row > 4096U) max_row = RT_ALIGN_DOWN(4096U, align);
                     DRV_EPIC_ASSERT(max_row > 0);
-                    p_dst->height = max_row;
+                    p_dst->height = (uint16_t)max_row;
 
                     p_dst->data_size = color_bytes * p_dst->total_width * p_dst->height;
                     p_dst->x_offset = p_invalid_area->x0;
@@ -615,6 +660,7 @@ static void epic_task(void *param)
 
                     if (RT_EOK == render_list(&drv_epic, rl))
                     {
+                        epic_dcache_invalidate_dst(p_dst);
                         if (p_RenderDrawctx->partial_done_cb)
                         {
                             uint32_t usr_cb_start_ms = rt_tick_get_millisecond();
@@ -676,6 +722,8 @@ static void epic_task(void *param)
                 {
                     render_list(&drv_epic, rl);
                 }
+
+                epic_dcache_invalidate_dst(&rl->dst);
 
                 if (p_Render2Buf->done_cb)
                 {
@@ -1310,6 +1358,22 @@ rt_err_t drv_epic_render_list_init(void)
 
     return RT_EOK;
 }
+rt_err_t drv_epic_discard_render_list(drv_epic_render_list_t list)
+{
+    if (NULL == list)
+    {
+        return -RT_EINVAL;
+    }
+    priv_render_list_t *rl = (priv_render_list_t *)list;
+    RT_ASSERT(rl->src_list_len == rl->src_list_alloc_len);
+    RT_ASSERT(0 == (rl->flag & (rl_flag_commit | rl_flag_rendering)));
+    if ((drv_epic.using_rl_count > 0U) && (rl == get_rl_from_stack()))
+    {
+        pop_rl_stack();
+    }
+    return destroy_render_list(list);
+}
+
 rt_err_t drv_epic_setup_render_buffer(uint8_t *buf1, uint8_t *buf2, uint32_t buf_bytes)
 {
     drv_epic.buf1 = buf1;

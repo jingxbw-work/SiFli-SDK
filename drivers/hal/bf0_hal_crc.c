@@ -279,16 +279,6 @@ __HAL_ROM_USED void HAL_CRC_Setmode_Customized(CRC_HandleTypeDef *hcrc, uint32_t
     __HAL_CRC_DR_RESET(hcrc);
 }
 
-uint32_t HAL_CRC_Update_CRC32_Raw(CRC_HandleTypeDef *hcrc, uint32_t raw_crc, const uint8_t *pBuffer, uint32_t BufferLength)
-{
-    if ((pBuffer == NULL) || (BufferLength == 0U))
-    {
-        return raw_crc;
-    }
-    HAL_CRC_Setmode_Customized(hcrc, __RBIT(raw_crc), 0x04C11DB7U, CRC_32);
-    return ~HAL_CRC_Accumulate(hcrc, (uint8_t *)pBuffer, BufferLength);
-}
-
 /**
   * @}
   */
