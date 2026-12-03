@@ -221,7 +221,7 @@ static render_list_release_state_t *render_list_acquire_state_locked(drv_epic_re
 // Allocate a resource list node
 static render_list_resource_node_t *render_list_alloc_resource_node(render_list_resource_type_t type, void *resource)
 {
-    render_list_resource_node_t *node = (render_list_resource_node_t *)rt_malloc(sizeof(*node));
+    render_list_resource_node_t *node = (render_list_resource_node_t *)lv_malloc(sizeof(*node));
     if (node == NULL)
     {
         return NULL;
@@ -445,7 +445,7 @@ void lv_draw_epic_release_deferred_resources(void)
                 lv_free(resource_list->resource);
             }
         }
-        rt_free(resource_list);
+        lv_free(resource_list);
         resource_list = next;
     }
 }
