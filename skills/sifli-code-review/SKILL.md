@@ -55,10 +55,7 @@ git diff <branch>..<sha>
 git checkout <sha>
 ```
 
-> **IMPORTANT**: Checking out a detached HEAD will move away from the current branch. After the review is complete, return to the original branch:
-> ```bash
-> git checkout -
-> ```
+> **IMPORTANT — STAY on the reviewed commit after the review (do NOT revert)**: Checking out a detached HEAD moves away from the current branch, but **keep the checkout once the review is done — do NOT `git checkout -` back to the original branch**. The user wants to browse the code against the report, so the working tree must remain at the reviewed commit so the line numbers quoted in the report match the code on disk. Record the original branch name (`git branch --show-current`) before checking out, and only switch back later if the user explicitly asks (`git checkout <original-branch>`).
 
 **Step 4 — Read the commit message:**
 ```bash
@@ -126,6 +123,8 @@ git log -1 --format=full FETCH_HEAD
 ```
 
 > **IMPORTANT — Always use `FETCH_HEAD` in `git log`**: After `git fetch`, `HEAD` is still your original branch. Running `git log -1` without `FETCH_HEAD` will show the wrong commit message. Even after `git checkout FETCH_HEAD`, using `FETCH_HEAD` is safer — there's no ambiguity about what you're reading.
+
+> **IMPORTANT — STAY on the reviewed commit after the review (do NOT revert)**: Same rule as Step 0a — after `git checkout FETCH_HEAD` and completing the review, **remain on the reviewed commit** so the user can keep browsing the code against the report. Do not `git checkout -` back to the original branch unless the user explicitly asks.
 
 ### Step 0c: Review Local Changes (default)
 
@@ -234,6 +233,7 @@ Check against the project's `.clang-format` (Allman brace style, 4-space indent)
 - Are RT-Thread IPC calls used correctly (message queues, mailboxes, events)?
 - Are calls to non-reentrant functions (e.g., `malloc`, `printf`) safe in the context they're called from?
 - Check for potential deadlocks: consistent lock ordering, no nested locks that could invert.
+- Passing a pointer to a local variable into any API whose name contains `async` (e.g. RT-Thread control codes ending in `_ASYNC`, such as `RTGRAPHIC_CTRL_GET_BRIGHTNESS_ASYNC`). The driver writes back through that pointer after the call returns; by then the calling function has returned and the stack frame is gone, so the writeback is use-after-scope (intermittent corruption, stack stomping, HardFault). 
 
 ### 2.4 Unnecessary Changes
 
@@ -460,33 +460,59 @@ git log -1 --format=full FETCH_HEAD
 
 The project follows a commit template (from `.commit_template`):
 
-```
-[bug|new|opt|chore][module_name] one line description
+```text
+<type>(<scope>): one line description
 
-redmine: #id, REDMINE-id
 ext-redmine: #id, REDMINE-id
 
-[Description in detail]
-Describe the change in more detail, e.g. how is the problem fixed, why do you make the modification in this way, explain the feature in more details
+Why is the change needed and how does it work?
 ```
 
 ### 5.1 Subject Line (First Line)
 
-- **Tag format**: Should start with one of `[bug]`, `[new]`, `[opt]`, `[chore]` followed by `[module_name]`.
-  - `[bug]` — bug fix
-  - `[new]` — new feature
-  - `[opt]` — optimization/refinement
-  - `[chore]` — chore/maintenance
-- **Module name**: The tag should identify the module being changed, e.g. `[ble]`, `[drv][adc]`, `[hal][gpio]`, `[rtos]`.
-- **One-line description**: After the tags, a concise one-line summary of what the change does. Should clearly state what bug was fixed or what feature was added. Not too vague ("fix bug" is bad; "fix null pointer dereference in audio callback" is good).
-- **Length**: The subject line should generally be under 72 characters (the tags help categorize, so the description part should be brief).
+- **Header format**: `<type>(<scope>): <subject>` — Conventional Commits. The scope is required.
+  - `feat` — new feature
+  - `fix` — bug fix
+  - `docs` — documentation only
+  - `style` — formatting/whitespace, no behavior change
+  - `refactor` — restructuring without behavior change
+  - `perf` — performance improvement
+  - `test` — tests only
+  - `build` — build system or dependencies
+  - `ci` — CI configuration
+  - `chore` — maintenance
+  - `revert` — reverts an earlier commit
+- **Scope**: The module being changed, nesting expressed with `/`, e.g. `drv/usb`, `hal/adc`, `example/rt_device/uart`.
+- **Breaking change**: Append `!` before the colon (`feat(api)!: ...`) and explain it in a `BREAKING CHANGE:` footer.
+- **Length**: The subject line should generally be under 72 characters.
+
+- **One-line description — MUST pass the "git log --oneline" test**:
+  > Ask yourself: *If I read only this title in `git log --oneline` 6 months from now, would I know what changed and why?*
+  >
+  > If the answer is no, flag it as a **问题**.
+
+  The description must state **what was done and to what end**, not merely what the diff shows. It answers "what changed?" for someone scanning history — it does NOT need to explain why (that's the body's job), but it must be specific enough that the reader can decide whether this commit is relevant to their investigation.
+
+  **Anti-patterns — flag these as 问题**:
+
+  | Anti-pattern | Why it fails | Better |
+  |---|---|---|
+  | Describes the mechanism, not the effect | Reader doesn't care HOW you changed code; they care WHAT changed | "Modify function call code" → "Align avrcp cover art call with updated API" |
+  | Generic verb without concrete object | "Fix bug", "Update code", "Optimize" — which bug? what code? | "Fix NULL deref in audio callback" |
+  | Restates the diff literally | "Remove variable X", "Add parameter Y" — diff already shows this | "Simplify avrcp address conversion by using bt_notify_device_mac_t directly" |
+  | Vague module-only reference | "Modify bt_sifli" — what about it? | "Unify AVRCP device address type across all control functions" |
+
+  **Good examples** (specific enough to locate the change in history):
+  - `fix(ble): fix NULL pointer dereference in AVRCP volume set callback`
+  - `refactor(hal/gpio): replace hardcoded pin numbers with Kconfig macros`
+  - `feat(drv/adc): add support for continuous sampling mode on SF32LB57`
 
 ### 5.2 Detailed Description
 
 - **Explanation of WHY**: The description should explain **why** the change was made, not just restate what the diff shows. What problem existed? How was it discovered?
 - **Explanation of HOW**: For non-trivial fixes, explain the approach: why was this specific fix chosen over alternatives? Are there any trade-offs?
 - **Clarity**: The description should be understandable to someone not familiar with the specific bug/feature. Avoid internal jargon without explanation.
-- **Redmine links**: If applicable, include `redmine:` and `ext-redmine:` references.
+- **Redmine links**: Include the `ext-redmine: #id, REDMINE-id` footer; it is required on `main` and `release/*` branches.
 
 ### 5.3 English Quality
 

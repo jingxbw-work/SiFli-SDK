@@ -31,6 +31,8 @@
 #include "../../stdlib/lv_string.h"
 #include "../../core/lv_global.h"
 
+static void img_draw_transform(lv_draw_task_t *task);
+
 /*********************
  *      DEFINES
  *********************/
@@ -174,11 +176,20 @@ void lv_draw_epic_layer(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *dr
 void lv_draw_epic_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *draw_dsc,
                       const lv_area_t *coords)
 {
+    if (draw_dsc->src == NULL && draw_dsc->base.user_data != NULL)
+    {
+        img_draw_transform(draw_task);
+        return;
+    }
+
     if (draw_dsc->blend_mode != LV_BLEND_MODE_NORMAL)
     {
         LV_LOG_WARN("EPIC: Skip image draw in render-list mode for non-normal blend mode %d", draw_dsc->blend_mode);
         return;
     }
+
+    if (lv_draw_epic_bg_img(draw_task, draw_dsc, coords))
+        return;
 
     if (!draw_dsc->tile)
     {
@@ -188,6 +199,99 @@ void lv_draw_epic_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *draw
     {
         lv_draw_image_tiled_helper(draw_task, draw_dsc, coords, img_draw_core);
     }
+}
+
+rt_err_t lv_draw_epic_transform(lv_layer_t *target, const EPIC_LayerConfigTypeDef *layer,
+                              const EPIC_LayerConfigTypeDef *mask, const lv_area_t *clip)
+{
+    lv_area_t area;
+    if (!lv_area_intersect(&area, clip, &target->_clip_area)) return RT_EOK;
+
+    lv_draw_epic_transform_dsc_t *dsc = lv_malloc_zeroed(sizeof(*dsc));
+    if (dsc == NULL) return -RT_ENOMEM;
+    dsc->layer = *layer;
+    HAL_EPIC_LayerConfigInit(&dsc->mask);
+    if (mask) dsc->mask = *mask;
+#ifdef EPIC_SUPPORT_TRANS_MATRIX
+    if (layer->transform_cfg.trans_matrix)
+    {
+        dsc->matrix = *layer->transform_cfg.trans_matrix;
+        dsc->layer.transform_cfg.trans_matrix = &dsc->matrix;
+    }
+#endif
+
+    lv_draw_task_t *task = lv_draw_add_task(target, &area, LV_DRAW_TASK_TYPE_IMAGE);
+    lv_draw_image_dsc_t *image_dsc = lv_draw_task_get_image_dsc(task);
+    lv_draw_image_dsc_init(image_dsc);
+    image_dsc->base.user_data = dsc;
+    lv_draw_finalize_task_creation(target, task);
+    return RT_EOK;
+}
+
+static void img_draw_transform(lv_draw_task_t *task)
+{
+    lv_draw_image_dsc_t *image_dsc = task->draw_dsc;
+    lv_draw_epic_transform_dsc_t *dsc = image_dsc->base.user_data;
+    image_dsc->base.user_data = NULL;
+    drv_epic_render_buf *render_buf = render_list_get_current_buf();
+    if (render_buf == NULL) goto done;
+
+    int32_t offset_x, offset_y;
+    lv_epic_get_coord_offset(task, &offset_x, &offset_y, NULL);
+    lv_area_t draw_area;
+    lv_epic_area_to_render_coords(&task->area, offset_x, offset_y, &draw_area);
+    if (!lv_epic_clip_area_by_render_buf(&draw_area, render_buf)) goto done;
+
+    EPIC_LayerConfigTypeDef layer = dsc->layer;
+
+#ifdef EPIC_SUPPORT_TRANS_MATRIX
+    sifli_matrix_3x3_t *matrix = NULL;
+    if (layer.transform_cfg.trans_matrix)
+    {
+        matrix = lv_malloc(sizeof(*matrix));
+        LV_ASSERT_MALLOC(matrix);
+        if (matrix == NULL) goto done;
+        /* Move the projected destination from display to layer-buffer space. */
+        sifli_matrix_3x3_t translation;
+        sifli_identity_3x3(&translation);
+        sifli_mat_translate_3x3(-offset_x, -offset_y, &translation);
+        sifli_mat_multiply_3x3(&translation, layer.transform_cfg.trans_matrix, matrix);
+        if (!lv_draw_epic_retain_transform(matrix))
+        {
+            lv_free(matrix);
+            LV_ASSERT(0);
+            goto done;
+        }
+    }
+    else
+#endif
+    {
+        layer.x_offset -= offset_x;
+        layer.y_offset -= offset_y;
+    }
+
+    drv_epic_operation *op = drv_epic_alloc_op(render_buf);
+    LV_ASSERT_NULL(op);
+    if (op == NULL) goto done;
+
+    op->op = DRV_EPIC_DRAW_IMAGE;
+    op->clip_area.x0 = draw_area.x1;
+    op->clip_area.y0 = draw_area.y1;
+    op->clip_area.x1 = draw_area.x2;
+    op->clip_area.y1 = draw_area.y2;
+    op->mask = dsc->mask;
+    op->mask.x_offset -= offset_x;
+    op->mask.y_offset -= offset_y;
+    op->desc.blend.layer = layer;
+#ifdef EPIC_SUPPORT_TRANS_MATRIX
+    op->desc.blend.layer.transform_cfg.trans_matrix = matrix;
+#endif
+    op->desc.blend.use_dest_as_bg = EPIC_BLEND_MODE_NORMAL;
+    rt_err_t err = drv_epic_commit_op(op);
+    RT_ASSERT(err == RT_EOK);
+
+done:
+    lv_free(dsc);
 }
 
 /**********************
@@ -202,6 +306,14 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
     const uint8_t *src_buf = decoded->data;
     lv_color_format_t cf = decoded->header.cf;
     uint32_t img_total_width;
+
+#ifndef EPIC_SUPPORT_JPEGD
+    if (decoded->header.flags & LV_IMAGE_FLAGS_JPEG)
+    {
+        LV_LOG_WARN("EPIC JPEG input is not supported on this chip\n");
+        return;
+    }
+#endif
 
     if (decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_JPEG))
         img_total_width = decoded->header.w;
@@ -224,45 +336,22 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
         lv_area_t op_clip_area;
         lv_epic_area_to_render_coords(clipped_img_area, coord_offset_x, coord_offset_y, &op_clip_area);
 
-        if (!lv_epic_clip_area_by_render_buf(&op_clip_area, render_buf))
+        if (!lv_epic_clip_area_by_render_buf(&op_clip_area, render_buf)) 
         {
             return;
         }
 
-        /* Retain transient decoder output (e.g., indexed I1/I4/I8 or compressed images
-         * decoded on the fly) so it remains valid until async EPIC execution finishes. */
-        const uint8_t *effective_src = src_buf;
-        bool is_persistent = false;
-        if (decoder_dsc->src_type == LV_IMAGE_SRC_VARIABLE && decoder_dsc->src != NULL)
+        /* Retain decoder-owned EZIP/JPEG input until the render list is done.
+         * The 58X decoder retains its RGB draw buffer in decoder_close(). */
+        if ((decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_JPEG)) &&
+            decoder_dsc->user_data != NULL)
         {
-            const lv_image_dsc_t *orig = (const lv_image_dsc_t *)decoder_dsc->src;
-            if (orig->data == src_buf)
+            if (!lv_draw_epic_retain_image_data(decoder_dsc->user_data))
             {
-                is_persistent = true;
-            }
-        }
-        else if (decoder_dsc->src_type == LV_IMAGE_SRC_FILE && decoder_dsc->user_data == NULL)
-        {
-            /* Direct NOR XIP mapped file */
-            is_persistent = true;
-        }
-
-        if (!is_persistent && decoded->data_size > 0U)
-        {
-            uint8_t *retained = (uint8_t *)lv_malloc(decoded->data_size);
-            if (retained == NULL)
-            {
-                LV_LOG_ERROR("EPIC: Failed to retain decoded image (%u bytes)\n", decoded->data_size);
+                LV_LOG_ERROR("EPIC: Failed to retain JPEG file data\n");
                 return;
             }
-            lv_memcpy(retained, src_buf, decoded->data_size);
-            if (!lv_draw_epic_retain_glyph_data(retained))
-            {
-                lv_free(retained);
-                LV_LOG_ERROR("EPIC: Failed to register retained decoded image\n");
-                return;
-            }
-            effective_src = retained;
+            ((lv_image_decoder_dsc_t *)decoder_dsc)->user_data = NULL;
         }
 
         drv_epic_operation *op = drv_epic_alloc_op(render_buf);
@@ -289,16 +378,18 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
         op->desc.blend.layer.x_offset = img_coords->x1 - coord_offset_x;
         op->desc.blend.layer.y_offset = img_coords->y1 - coord_offset_y;
 
-        if (decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_USER1))
-            op->desc.blend.layer.color_mode = EPIC_INPUT_EZIP;
 #ifdef EPIC_SUPPORT_JPEGD
-        else if (decoded->header.flags & LV_IMAGE_FLAGS_JPEG)
+        if (decoded->header.flags & LV_IMAGE_FLAGS_JPEG)
             op->desc.blend.layer.color_mode = EPIC_INPUT_JPEG;
+        else if (decoded->header.flags & LV_IMAGE_FLAGS_USER1)
+#else
+        if (decoded->header.flags & LV_IMAGE_FLAGS_USER1)
 #endif
+            op->desc.blend.layer.color_mode = EPIC_INPUT_EZIP;
         else
             op->desc.blend.layer.color_mode = lv_img_2_epic_cf(cf);
 
-        op->desc.blend.layer.data = (uint8_t *)effective_src;
+        op->desc.blend.layer.data = (uint8_t *)src_buf;
         op->desc.blend.layer.data_size = decoded->data_size;
 
         op->desc.blend.layer.width = lv_area_get_width(img_coords);
@@ -314,74 +405,19 @@ static void img_draw_core(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *
         }
         else if (EPIC_INPUT_L8 == op->desc.blend.layer.color_mode)
         {
-            if (LV_COLOR_FORMAT_L8 == cf)
-            {
-                op->desc.blend.layer.lookup_table = (uint8_t *)HAL_EPIC_GetLinearGrayCLUT();
-                op->desc.blend.layer.lookup_table_size = EPIC_MAX_LOOKUP_TABLE_CNT;
-            }
-            else if (decoder_dsc->palette != NULL && decoder_dsc->palette_size > 0U)
-            {
-                op->desc.blend.layer.lookup_table = (uint8_t *)decoder_dsc->palette;
-                op->desc.blend.layer.lookup_table_size = (uint16_t)decoder_dsc->palette_size;
-            }
-            else
-            {
-                op->desc.blend.layer.lookup_table = (uint8_t *)HAL_EPIC_GetLinearGrayCLUT();
-                op->desc.blend.layer.lookup_table_size = EPIC_MAX_LOOKUP_TABLE_CNT;
-            }
+            op->desc.blend.layer.lookup_table = (uint8_t *)decoder_dsc->palette;
         }
         else
         {
             op->desc.blend.layer.color_en = false;
         }
 
-#ifdef EPIC_SUPPORT_MASK
-        if (LV_COLOR_FORMAT_RGB565A8 == cf)
-        {
-            HAL_EPIC_LayerConfigInit(&op->mask);
-            op->mask.alpha = draw_dsc->opa;
-            op->mask.x_offset = op->desc.blend.layer.x_offset;
-            op->mask.y_offset = op->desc.blend.layer.y_offset;
-            op->mask.color_mode = EPIC_INPUT_A8;
-            op->mask.data = (uint8_t *)effective_src + (uint32_t)decoded->header.stride * decoded->header.h;
-            op->mask.ax_mode = ALPHA_BLEND_OVERWRITE;
-            op->mask.width = op->desc.blend.layer.width;
-            op->mask.height = op->desc.blend.layer.height;
-            op->mask.total_width = img_total_width;
-        }
-        else if (draw_dsc->bitmap_mask_src != NULL)
-        {
-            const lv_image_dsc_t *mask_dsc = draw_dsc->bitmap_mask_src;
-            if (lv_image_src_get_type(mask_dsc) == LV_IMAGE_SRC_VARIABLE &&
-                    mask_dsc->header.cf == LV_COLOR_FORMAT_A8 && mask_dsc->data != NULL)
-            {
-                lv_area_t mask_area;
-                const lv_area_t *image_area = (lv_area_get_width(&draw_dsc->image_area) < 0)
-                                              ? img_coords : &draw_dsc->image_area;
-                lv_area_set(&mask_area, 0, 0, mask_dsc->header.w - 1, mask_dsc->header.h - 1);
-                lv_area_align(image_area, &mask_area, LV_ALIGN_CENTER, 0, 0);
-
-                HAL_EPIC_LayerConfigInit(&op->mask);
-                op->mask.alpha = 255;
-                op->mask.x_offset = mask_area.x1 - coord_offset_x;
-                op->mask.y_offset = mask_area.y1 - coord_offset_y;
-                op->mask.color_mode = EPIC_INPUT_A8;
-                op->mask.data = (uint8_t *)mask_dsc->data;
-                op->mask.ax_mode = ALPHA_BLEND_OVERWRITE;
-                op->mask.width = lv_area_get_width(&mask_area);
-                op->mask.height = lv_area_get_height(&mask_area);
-                op->mask.total_width = mask_dsc->header.stride;
-            }
-        }
-#endif /* EPIC_SUPPORT_MASK */
-
         bool no_transform = (op->desc.blend.layer.transform_cfg.angle == 0)
                             && (op->desc.blend.layer.transform_cfg.scale_x == EPIC_INPUT_SCALE_NONE)
                             && (op->desc.blend.layer.transform_cfg.scale_y == EPIC_INPUT_SCALE_NONE);
         bool can_overwrite_dst = no_transform
                                  && (draw_dsc->opa >= LV_OPA_MAX)
-                                 && !(decoded->header.flags & (LV_IMAGE_FLAGS_EZIP | LV_IMAGE_FLAGS_USER1))
-                                 && (op->mask.data == NULL)
+                                 && !(decoded->header.flags & (LV_IMAGE_FLAGS_USER1 | LV_IMAGE_FLAGS_JPEG))
                                  && img_cf_can_overwrite_dst(cf);
         op->desc.blend.use_dest_as_bg = can_overwrite_dst ? EPIC_BLEND_MODE_OVERWRITE : EPIC_BLEND_MODE_NORMAL;
 
@@ -396,7 +432,6 @@ static bool img_cf_can_overwrite_dst(lv_color_format_t cf)
     case LV_COLOR_FORMAT_RGB565:
     case LV_COLOR_FORMAT_RGB888:
     case LV_COLOR_FORMAT_XRGB8888:
-    case LV_COLOR_FORMAT_L8:
         return true;
     default:
         return false;

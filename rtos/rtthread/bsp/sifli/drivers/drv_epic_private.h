@@ -66,9 +66,22 @@ extern "C" {
 #ifdef DRV_EPIC_NEW_API
 
 #define render_list_pool_max    2
-#define letter_pool_max         800//800
+#ifdef DRV_EPIC_LETTER_POOL_SIZE
+#define letter_pool_max         DRV_EPIC_LETTER_POOL_SIZE
+#else
+#define letter_pool_max         800
+#endif
+#ifdef DRV_EPIC_MASK_BUF_SIZE
+#define mask_buf_max_bytes      DRV_EPIC_MASK_BUF_SIZE
+#else
 #define mask_buf_max_bytes      (16*1024)
-#define mask_buf2_max_bytes     1600
+#endif
+#ifdef DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
+#define mask_buf2_max_bytes     DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
+#else
+/* Keep the default for builds without a generated capacity setting. */
+#define mask_buf2_max_bytes     (64 * 64)
+#endif
 #if defined(ROTATE_BUF_SIZE) && defined(ROTATE_BUF_IN_SRAM)
 #define rotate_buf_bytes   ROTATE_BUF_SIZE
 #else

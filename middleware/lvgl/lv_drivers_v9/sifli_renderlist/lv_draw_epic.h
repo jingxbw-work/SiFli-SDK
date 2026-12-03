@@ -33,6 +33,15 @@ extern "C" {
 
 typedef lv_layer_t lv_epic_layer_t;
 
+typedef struct
+{
+    EPIC_LayerConfigTypeDef layer;
+    EPIC_LayerConfigTypeDef mask;
+#ifdef EPIC_SUPPORT_TRANS_MATRIX
+    sifli_matrix_3x3_t matrix;
+#endif
+} lv_draw_epic_transform_dsc_t;
+
 /**********************
  * GLOBAL PROTOTYPES
  **********************/
@@ -55,14 +64,36 @@ void lv_draw_epic_layer(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *dr
 void lv_draw_epic_label(lv_draw_task_t *draw_task, const lv_draw_label_dsc_t *dsc,
                         const lv_area_t *coords);
 
+void lv_draw_epic_letter(lv_draw_task_t *draw_task, const lv_draw_letter_dsc_t *dsc,
+                         const lv_area_t *coords);
+
 void lv_draw_epic_border(lv_draw_task_t *draw_task, const lv_draw_border_dsc_t *dsc,
                          const lv_area_t *coords);
-void lv_draw_epic_box_shadow(lv_draw_task_t *draw_task, const lv_draw_box_shadow_dsc_t *dsc,
-                             const lv_area_t *coords);
+void lv_draw_epic_shadow(lv_draw_task_t *draw_task, const lv_draw_box_shadow_dsc_t *dsc,
+                         const lv_area_t *coords);
 void lv_draw_epic_arc(lv_draw_task_t *draw_task, const lv_draw_arc_dsc_t *dsc, const lv_area_t *coords);
 void lv_draw_epic_line(lv_draw_task_t *draw_task, const lv_draw_line_dsc_t *dsc);
 
 bool lv_draw_epic_retain_glyph_data(void *glyph_data);
+bool lv_draw_epic_retain_arc_image(void *arc_image);
+void lv_draw_epic_release_arc_image(void *arc_image);
+EPIC_LayerConfigTypeDef *lv_draw_epic_image_prepare(const void *src, lv_opa_t opa,
+                                                  lv_color_t color, EPIC_LayerConfigTypeDef *mask);
+void lv_draw_epic_image_release(void *image);
+bool lv_draw_epic_bg_img(lv_draw_task_t *draw_task, const lv_draw_image_dsc_t *dsc,
+                         const lv_area_t *coords);
+bool lv_draw_epic_retain_bg_image(void *image);
+void lv_draw_epic_release_bg_image(void *image);
+void lv_draw_epic_mask_rect(lv_draw_task_t *draw_task, const lv_draw_mask_rect_dsc_t *dsc);
+bool lv_draw_epic_retain_mask_data(void *mask);
+
+bool lv_draw_epic_retain_image_data(void *image_data);
+
+bool lv_draw_epic_retain_transform(sifli_matrix_3x3_t *matrix);
+
+/* Queue a private EPIC image task on the target LVGL layer. */
+rt_err_t lv_draw_epic_transform(lv_layer_t *target, const EPIC_LayerConfigTypeDef *layer,
+                              const EPIC_LayerConfigTypeDef *mask, const lv_area_t *clip);
 
 bool lv_draw_epic_retain_layer_draw_buf(lv_draw_buf_t *draw_buf);
 
@@ -74,14 +105,8 @@ bool render_list_is_offscreen_layer(const lv_layer_t *layer);
 
 int render_list_create_main_frame(lv_display_t *disp);
 int render_list_submit_main_frame(void);
-int render_list_submit_main_frame_area(const lv_area_t *area);
-void render_list_discard_main_frame(void);
 drv_epic_render_list_t render_list_get_current_frame_handle(void);
 int render_list_release_by_handle(drv_epic_render_list_t rl);
-
-typedef void (*lv_lcd_render_band_cb_t)(const EPIC_LayerConfigTypeDef *p_dst, lv_display_t *disp, uint32_t last);
-void lv_lcd_set_render_band_cb(lv_lcd_render_band_cb_t cb);
-bool lv_lcd_has_render_band_cb(void);
 /**********************
  *      MACROS
  **********************/

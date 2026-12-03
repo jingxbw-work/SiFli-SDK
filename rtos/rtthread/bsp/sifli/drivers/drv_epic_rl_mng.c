@@ -44,20 +44,41 @@ L1_RET_BSS_SECT_BEGIN(drv_epic_render_list_pool)
 L1_RET_BSS_SECT(drv_epic_render_list_pool, ALIGN(RT_ALIGN_SIZE) static priv_render_list_t drv_epic_render_list_pool[render_list_pool_max]);
 L1_RET_BSS_SECT_END
 
+/* Circle coverage survives sleep together with its retained cache key. */
+#ifdef DRV_EPIC_ARC_CAP_MASK_IN_PSRAM
+L2_RET_BSS_SECT_BEGIN(drv_epic_arc_cap)
+ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf2_pool[mask_buf2_max_bytes] L2_RET_BSS_SECT(drv_epic_arc_cap);
+L2_RET_BSS_SECT_END
+#else
+L1_RET_BSS_SECT_BEGIN(drv_epic_arc_cap)
+L1_RET_BSS_SECT(drv_epic_arc_cap, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf2_pool[mask_buf2_max_bytes]);
+L1_RET_BSS_SECT_END
+#endif
+
 L1_NON_RET_BSS_SECT_BEGIN(drv_epic_stack)
+#ifndef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
 L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf_pool[mask_buf_max_bytes]);
-L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf2_pool[mask_buf2_max_bytes]);
+#endif
+#ifndef DRV_EPIC_LETTER_POOL_IN_PSRAM
+L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static drv_epic_letter_type_t drv_epic_letter_pool[letter_pool_max * render_list_pool_max]);
+#endif
 #if (rotate_buf_bytes > 0)
     L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_rotate_buf[rotate_buf_bytes]);
 #endif
 L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_stack[4096]);
 L1_NON_RET_BSS_SECT_END
 
-/* CPU-only glyph descriptor pool; keep in PSRAM to preserve L1 SRAM for EPIC buffers. */
-L2_NON_RET_BSS_SECT_BEGIN(drv_epic_letter_pool)
-L2_NON_RET_BSS_SECT(drv_epic_letter_pool, ALIGN(RT_ALIGN_SIZE) static drv_epic_letter_type_t drv_epic_letter_pool[letter_pool_max * render_list_pool_max]);
+#ifdef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
+L2_NON_RET_BSS_SECT_BEGIN(drv_epic_masks)
+L2_NON_RET_BSS_SECT(drv_epic_masks, ALIGN(64) static uint8_t drv_epic_mask_buf_pool[RT_ALIGN(mask_buf_max_bytes, 64)]);
 L2_NON_RET_BSS_SECT_END
+#endif
 
+#ifdef DRV_EPIC_LETTER_POOL_IN_PSRAM
+L2_NON_RET_BSS_SECT_BEGIN(drv_epic_letters)
+L2_NON_RET_BSS_SECT(drv_epic_letters, ALIGN(RT_ALIGN_SIZE) static drv_epic_letter_type_t drv_epic_letter_pool[letter_pool_max * render_list_pool_max]);
+L2_NON_RET_BSS_SECT_END
+#endif
 
 
 
@@ -180,42 +201,10 @@ static rt_err_t render_start(drv_epic_render_list_t list)
 }
 
 
-static void epic_dcache_invalidate_dst(const EPIC_LayerConfigTypeDef *p_dst)
-{
-#if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
-    if (!p_dst || !p_dst->data || !IS_DCACHED_RAM(p_dst->data))
-    {
-        return;
-    }
-
-    uint32_t dst_bytes = 0U;
-    uint32_t bpp = HAL_EPIC_GetColorDepth(p_dst->color_mode);
-    if (bpp > 0U && p_dst->width > 0U && p_dst->height > 0U)
-    {
-        uint32_t row_w = (p_dst->total_width >= p_dst->width) ? p_dst->total_width : p_dst->width;
-        uint64_t pixels = (uint64_t)(p_dst->height - 1U) * (uint64_t)row_w + (uint64_t)p_dst->width;
-        dst_bytes = (uint32_t)((pixels * (uint64_t)bpp + 7ULL) >> 3);
-    }
-    else
-    {
-        dst_bytes = p_dst->data_size;
-    }
-
-    if (dst_bytes > 0U)
-    {
-        /* Only invalidate the destination range written by EPIC. Whole-cache
-         * SCB_InvalidateDCache() discards unrelated dirty Write-Back PSRAM
-         * lines (such as worker stacks and heap metadata). */
-        SCB_InvalidateDCache_by_Addr(p_dst->data, (int32_t)dst_bytes);
-    }
-#else
-    (void)p_dst;
-#endif
-}
-
-
 static rt_err_t render_end(drv_epic_render_list_t list)
 {
+    SCB_InvalidateDCache();
+
 #ifdef BSP_USING_PM
     rt_pm_hw_device_stop();
     rt_pm_release(PM_SLEEP_MODE_IDLE);
@@ -579,29 +568,16 @@ static void epic_task(void *param)
                 uint32_t color_bytes = HAL_EPIC_GetColorDepth(p_dst->color_mode) >> 3;
                 uint32_t max_row;
 
-                if (!HAL_EPIC_AreaIsValid(p_invalid_area))
-                {
-                    if (p_RenderDrawctx->partial_done_cb)
-                    {
-                        p_RenderDrawctx->partial_done_cb(rl, NULL, p_RenderDrawctx->usr_data, 1);
-                    }
-                    destroy_render_list(rl);
-                    break;
-                }
-
                 if (EPIC_MSG_RENDER_DRAW == msg.id)
                 {
                     //Replace p_dst with drv_epic.buf1&2
                     p_dst->width = HAL_EPIC_AreaWidth(p_invalid_area);
                     p_dst->total_width = p_dst->width;
                     uint32_t max_buf = MIN(drv_epic.dbg_render_buf_max, p_drv_epic->buf_bytes);
-                    uint32_t align = (p_RenderDrawctx->pixel_align != 0U) ? p_RenderDrawctx->pixel_align : 1U;
                     max_row = (uint32_t)(max_buf / color_bytes) / p_dst->total_width;
-                    uint32_t aligned_row = RT_ALIGN_DOWN(max_row, align);
-                    if (aligned_row > 0U) max_row = aligned_row;
-                    if (max_row > 4096U) max_row = RT_ALIGN_DOWN(4096U, align);
+                    max_row = RT_ALIGN_DOWN(max_row, p_RenderDrawctx->pixel_align);
                     DRV_EPIC_ASSERT(max_row > 0);
-                    p_dst->height = (uint16_t)max_row;
+                    p_dst->height = max_row;
 
                     p_dst->data_size = color_bytes * p_dst->total_width * p_dst->height;
                     p_dst->x_offset = p_invalid_area->x0;
@@ -637,11 +613,8 @@ static void epic_task(void *param)
                         last = 0;
                     }
 
-                    rt_err_t rl_ret = render_list(&drv_epic, rl);
-                    if (RT_EOK == rl_ret)
+                    if (RT_EOK == render_list(&drv_epic, rl))
                     {
-                        epic_dcache_invalidate_dst(p_dst);
-
                         if (p_RenderDrawctx->partial_done_cb)
                         {
                             uint32_t usr_cb_start_ms = rt_tick_get_millisecond();
@@ -661,16 +634,13 @@ static void epic_task(void *param)
                     }
                     else
                     {
-                        if (RT_EEMPTY != rl_ret)
-                        {
-                            LOG_E("Render list failed (%d), the render list has not intersect with the dst layer area typically.", rl_ret);
-                            print_rl(rl);
-                        }
+                        LOG_E("Render list failed, the render list has not intersect with the dst layer area typically.");
+                        print_rl(rl);
 
                         if (p_RenderDrawctx->partial_done_cb)
                         {
                             uint32_t usr_cb_start_ms = rt_tick_get_millisecond();
-                            p_RenderDrawctx->partial_done_cb(rl, (RT_EEMPTY == rl_ret) ? NULL : p_dst, p_RenderDrawctx->usr_data, last);
+                            p_RenderDrawctx->partial_done_cb(rl, p_dst, p_RenderDrawctx->usr_data, last);
                             p_drv_epic->rd_usr_cb_total += rt_tick_get_millisecond() - usr_cb_start_ms;
                         }
                     }
@@ -695,27 +665,17 @@ static void epic_task(void *param)
 
             if (rl->flag & rl_flag_rendering)
             {
-                EPIC_LayerConfigTypeDef dst_cache_cfg = rl->dst;
-
                 render_start(rl);
 
                 if (HAL_EPIC_AreaWidth(&p_Render2Buf->dst_area) != rl->dst.width ||
                         HAL_EPIC_AreaHeight(&p_Render2Buf->dst_area) != rl->dst.height)
                 {
-                    dst_cache_cfg.x_offset = p_Render2Buf->dst_area.x0;
-                    dst_cache_cfg.y_offset = p_Render2Buf->dst_area.y0;
-                    dst_cache_cfg.width = HAL_EPIC_AreaWidth(&p_Render2Buf->dst_area);
-                    dst_cache_cfg.height = HAL_EPIC_AreaHeight(&p_Render2Buf->dst_area);
-                    dst_cache_cfg.total_width = dst_cache_cfg.width;
-                    dst_cache_cfg.data_size = 0;
                     render_list_scale(&drv_epic, rl, &p_Render2Buf->dst_area);
                 }
                 else
                 {
                     render_list(&drv_epic, rl);
                 }
-
-                epic_dcache_invalidate_dst(&dst_cache_cfg);
 
                 if (p_Render2Buf->done_cb)
                 {
@@ -915,7 +875,7 @@ drv_epic_render_list_t drv_epic_alloc_render_list(drv_epic_render_buf *p_buf, EP
         rl_ret->dst.x_offset    = p_buf->area.x0;
         rl_ret->dst.y_offset    = p_buf->area.y0;
 
-        if (p_ow_area) HAL_EPIC_AreaCopy(&rl_ret->commit_area, p_ow_area);
+        if (p_ow_area) HAL_EPIC_AreaCopy(p_ow_area, &rl_ret->commit_area);
         push_rl_stack(rl_ret);
     }
     else
@@ -1086,7 +1046,9 @@ rt_err_t drv_epic_commit_op(drv_epic_operation *op)
             drv_epic_operation *prev_op = rt_list_entry(op->list.prev, drv_epic_operation, list);
             drv_epic_operation *curr_op = op;
 
-            if ((DRV_EPIC_DRAW_FILL == prev_op->op) && (prev_op->desc.fill.opa >= OPA_MAX) && (NULL == prev_op->mask.data)
+            if ((DRV_EPIC_DRAW_FILL == prev_op->op) &&
+                    (DRV_EPIC_FILL_SOLID == prev_op->desc.fill.type) &&
+                    (prev_op->desc.fill.opa >= OPA_MAX) && (NULL == prev_op->mask.data)
                     && (DRV_EPIC_DRAW_IMAGE == op->op) && (EPIC_BLEND_MODE_FIXED_BG == op->desc.blend.use_dest_as_bg)
                     && (0 == op->desc.blend.layer.transform_cfg.angle) && (0 == op->desc.blend.layer.transform_cfg.type)
                     && (EPIC_INPUT_SCALE_NONE == op->desc.blend.layer.transform_cfg.scale_x)
@@ -1127,7 +1089,10 @@ rt_err_t drv_epic_commit_op(drv_epic_operation *op)
                     curr_op_merged = true;
                 }
             }
-            else if ((DRV_EPIC_DRAW_FILL == prev_op->op) && (DRV_EPIC_DRAW_FILL == curr_op->op))
+            else if ((DRV_EPIC_DRAW_FILL == prev_op->op) &&
+                     (DRV_EPIC_FILL_SOLID == prev_op->desc.fill.type) &&
+                     (DRV_EPIC_DRAW_FILL == curr_op->op) &&
+                     (DRV_EPIC_FILL_SOLID == curr_op->desc.fill.type))
             {
                 if (drv_epic.dbg_flag_dis_merge_operations & 2) goto __COMMIT_OPERATION;
 
@@ -1265,17 +1230,7 @@ rt_err_t drv_epic_render_msg_commit(EPIC_MsgTypeDef *p_msg)
 
     if (EPIC_MSG_RENDER_DRAW == p_msg->id)
     {
-        if (HAL_EPIC_AreaIsValid(&p_msg->content.rd.area))
-        {
-            if (HAL_EPIC_AreaIsValid(&rl->commit_area))
-            {
-                HAL_EPIC_AreaIntersect(&p_msg->content.rd.area, &p_msg->content.rd.area, &rl->commit_area);
-            }
-        }
-        else
-        {
-            HAL_EPIC_AreaCopy(&p_msg->content.rd.area, &rl->commit_area);
-        }
+        HAL_EPIC_AreaCopy(&rl->commit_area, &p_msg->content.rd.area);
     }
 
     pop_rl_stack();
@@ -1292,22 +1247,6 @@ rt_err_t drv_epic_render_msg_commit(EPIC_MsgTypeDef *p_msg)
     }
 
     return RT_EOK;
-}
-
-rt_err_t drv_epic_discard_render_list(drv_epic_render_list_t list)
-{
-    if (NULL == list)
-    {
-        return -RT_EINVAL;
-    }
-    priv_render_list_t *rl = (priv_render_list_t *)list;
-    RT_ASSERT(rl->src_list_len == rl->src_list_alloc_len);
-    RT_ASSERT(0 == (rl->flag & (rl_flag_commit | rl_flag_rendering)));
-    if ((drv_epic.using_rl_count > 0U) && (rl == get_rl_from_stack()))
-    {
-        pop_rl_stack();
-    }
-    return destroy_render_list(list);
 }
 
 rt_err_t drv_epic_render_list_init(void)
