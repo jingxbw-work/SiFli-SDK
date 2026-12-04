@@ -152,13 +152,13 @@ void mmcsd_irq_disable(struct rt_mmcsd_host *host, uint32_t res)
         host->ops->set_irq_enable_status(host, res);
 }
 
-static void mmcsd_recover_card_state(struct rt_mmcsd_card *card,
-                                     int attempt,
-                                     rt_uint32_t cmd_code,
-                                     rt_uint32_t sector,
-                                     rt_int32_t cmd_err,
-                                     rt_int32_t data_err,
-                                     rt_int32_t stop_err)
+static rt_bool_t mmcsd_recover_card_state(struct rt_mmcsd_card *card,
+                                          int attempt,
+                                          rt_uint32_t cmd_code,
+                                          rt_uint32_t sector,
+                                          rt_int32_t cmd_err,
+                                          rt_int32_t data_err,
+                                          rt_int32_t stop_err)
 {
     struct rt_mmcsd_cmd status_cmd;
     rt_int32_t r1_err;
@@ -190,7 +190,7 @@ static void mmcsd_recover_card_state(struct rt_mmcsd_card *card,
         if (r1_err != RT_EOK)
         {
             LOG_E("SDIO recover attempt=%d cmd13 still failed err=%d", attempt, r1_err);
-            return;
+            return RT_FALSE;
         }
     }
 
@@ -214,7 +214,7 @@ static void mmcsd_recover_card_state(struct rt_mmcsd_card *card,
         status_cmd.arg = card->rca << 16;
         status_cmd.flags = RESP_R1 | CMD_AC;
         if (mmcsd_send_cmd(card->host, &status_cmd, 2) != RT_EOK)
-            return;
+            return RT_FALSE;
         state = R1_CURRENT_STATE(status_cmd.resp[0]);
     }
     else if (state == 3)
@@ -236,9 +236,32 @@ static void mmcsd_recover_card_state(struct rt_mmcsd_card *card,
         {
             if ((rt_int32_t)(rt_tick_get() - deadline) >= 0)
             {
-                LOG_E("SDIO recover timeout waiting PRG/ready r1=0x%08x st=%u",
+                struct rt_mmcsd_cmd recover_stop;
+                LOG_E("SDIO recover timeout waiting PRG/ready r1=0x%08x st=%u -> send CMD12",
                       (unsigned)status_cmd.resp[0], (unsigned)state);
-                break;
+                rt_memset(&recover_stop, 0, sizeof(recover_stop));
+                recover_stop.cmd_code = STOP_TRANSMISSION;
+                recover_stop.arg = 0;
+                recover_stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
+                mmcsd_send_cmd(card->host, &recover_stop, 1);
+                rt_thread_mdelay(10);
+
+                rt_tick_t stop_deadline = rt_tick_get() + rt_tick_from_millisecond(1000);
+                do
+                {
+                    rt_memset(&status_cmd, 0, sizeof(status_cmd));
+                    status_cmd.cmd_code = SEND_STATUS;
+                    status_cmd.arg = card->rca << 16;
+                    status_cmd.flags = RESP_R1 | CMD_AC;
+                    if (mmcsd_send_cmd(card->host, &status_cmd, 2) != RT_EOK)
+                        return RT_FALSE;
+                    state = R1_CURRENT_STATE(status_cmd.resp[0]);
+                    if ((status_cmd.resp[0] & R1_READY_FOR_DATA) && state != 7)
+                        return RT_TRUE;
+                    rt_thread_mdelay(5);
+                }
+                while ((rt_int32_t)(rt_tick_get() - stop_deadline) < 0);
+                return RT_FALSE;
             }
             rt_thread_mdelay(2);
             rt_memset(&status_cmd, 0, sizeof(status_cmd));
@@ -246,10 +269,12 @@ static void mmcsd_recover_card_state(struct rt_mmcsd_card *card,
             status_cmd.arg = card->rca << 16;
             status_cmd.flags = RESP_R1 | CMD_AC;
             if (mmcsd_send_cmd(card->host, &status_cmd, 2) != RT_EOK)
-                break;
+                return RT_FALSE;
             state = R1_CURRENT_STATE(status_cmd.resp[0]);
         }
     }
+
+    return RT_TRUE;
 }
 
 static rt_err_t rt_mmcsd_req_blk(struct rt_mmcsd_card *card,
@@ -324,9 +349,9 @@ static rt_err_t rt_mmcsd_req_blk(struct rt_mmcsd_card *card,
         {
             if (cmd.err || data.err || stop.err)
             {
-                mmcsd_recover_card_state(card, attempt + 1, cmd.cmd_code, sector,
-                                         cmd.err, data.err, stop.err);
-                if (attempt + 1 < 3)
+                rt_bool_t card_ready = mmcsd_recover_card_state(card, attempt + 1, cmd.cmd_code, sector,
+                                                                cmd.err, data.err, stop.err);
+                if (card_ready && attempt + 1 < 3)
                 {
                     rt_thread_mdelay(5);
                     continue;
@@ -374,9 +399,9 @@ static rt_err_t rt_mmcsd_req_blk(struct rt_mmcsd_card *card,
                         (R1_CURRENT_STATE(status_cmd.resp[0]) == 7));
                 if (cmd.err)
                 {
-                    mmcsd_recover_card_state(card, attempt + 1, cmd.cmd_code, sector,
-                                             cmd.err, data.err, stop.err);
-                    if (attempt + 1 < 3)
+                    rt_bool_t card_ready = mmcsd_recover_card_state(card, attempt + 1, cmd.cmd_code, sector,
+                                                                    cmd.err, data.err, stop.err);
+                    if (card_ready && attempt + 1 < 3)
                     {
                         rt_thread_mdelay(5);
                         continue;

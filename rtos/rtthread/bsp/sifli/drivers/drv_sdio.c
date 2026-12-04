@@ -356,14 +356,18 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
 
     rci = HAL_SDMMC_GET_RCI(instance);
 
-    if ((resp_type(cmd) == RESP_R1) || (resp_type(cmd) == RESP_R1B))
+    if (((status & HW_SDIO_ERRORS) == 0U) &&
+        ((resp_type(cmd) == RESP_R1) || (resp_type(cmd) == RESP_R1B)))
     {
         int cont = 0;
         while (rci != cmd->cmd_code)
         {
             if (cont > 50)
             {
-                LOG_E("rci error rci=0x%x,cmd->cmd_code=0x%x", rci, cmd->cmd_code);
+                LOG_E("rci error rci=0x%x,cmd->cmd_code=0x%x sr=0x%08x", rci, cmd->cmd_code, (unsigned)status);
+                cmd->err = -RT_ERROR;
+                if (data != RT_NULL)
+                    data->err = -RT_ERROR;
                 rthw_sdio_abort_dma(sdio, data);
                 rt_hw_sdio_timeout_handle(sdio);
                 return 1;
@@ -752,7 +756,6 @@ RETRY_CMD:
     /* Waiting for data to be sent to completion */
     if ((data != RT_NULL) && (cmd->err == RT_EOK) && (data->err == RT_EOK))
     {
-        volatile rt_uint32_t count = SDIO_TX_RX_COMPLETE_TIMEOUT_LOOPS;
         //LOG_D("before data: 0x%08x\n",HAL_SDMMC_GET_STA(instance));
         int dma_res;
 #ifndef SDIO_USING_DMA
@@ -801,17 +804,33 @@ IRQ_MASK:
 #endif
         if (HAL_OK == dma_res)
         {
-            //LOG_D("after data: 0x%08x\n",HAL_SDMMC_GET_STA(instance));
-            while (count && (HAL_SDMMC_GET_STA(instance) & (HW_SDIO_IT_TXACT)))
+            /* SDHC/SDXC cards may assert DAT0 busy (SD_SR_DATA_BUSY) for up to
+             * 250-500 ms during internal write programming. Wait using ticks
+             * instead of a short CPU loop that resets SDMMC mid-write. */
+            rt_uint32_t sr;
+            rt_uint32_t wait_ms = (data->flags & DATA_DIR_WRITE) ? 1000U : 200U;
+            rt_tick_t deadline = rt_tick_get() + rt_tick_from_millisecond(wait_ms);
+            rt_uint32_t spin = 0;
+
+            while (((sr = HAL_SDMMC_GET_STA(instance)) & HW_SDIO_IT_TXACT) != 0U)
             {
-                count--;
+                if (sr & HW_SDIO_ERRORS)
+                    break;
+                if ((rt_int32_t)(rt_tick_get() - deadline) >= 0)
+                    break;
+                if (++spin > 4096U)
+                    rt_thread_mdelay(1);
             }
 
-            if ((count == 0) || (HAL_SDMMC_GET_STA(instance) & HW_SDIO_ERRORS))
+            sr = HAL_SDMMC_GET_STA(instance);
+            if ((sr & (HW_SDIO_IT_TXACT | HW_SDIO_ERRORS)) != 0U)
             {
-                cmd->err = -RT_ERROR;
-                data->err = -RT_ERROR;
-                LOG_D("count = %d, status 0x%x\n", count, HAL_SDMMC_GET_STA(instance));
+                cmd->err = (sr & HW_SDIO_IT_TXACT) ? -RT_ETIMEOUT : -RT_ERROR;
+                data->err = cmd->err;
+                LOG_W("SDIO post-DMA wait failed cmd=%d arg=0x%08x rw=%c sr=0x%08x spin=%u",
+                      cmd->cmd_code, cmd->arg,
+                      (data->flags & DATA_DIR_WRITE) ? 'w' : 'r',
+                      (unsigned)sr, (unsigned)spin);
                 rt_hw_sdio_timeout_handle(sdio);
             }
         }
