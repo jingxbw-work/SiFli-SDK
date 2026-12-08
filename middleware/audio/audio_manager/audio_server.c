@@ -264,6 +264,10 @@ static inline audio_server_t *get_server()
 {
     return &g_server;
 }
+static volatile uint32_t g_speaker_tx_empty_total;
+static volatile uint8_t g_speaker_tx_primed;
+static volatile uint8_t g_speaker_tx_draining;
+
 uint8_t get_server_current_device(void)
 {
     return current_audio_device;
@@ -271,6 +275,20 @@ uint8_t get_server_current_device(void)
 uint8_t get_server_current_play_status(void)
 {
     return current_play_status;
+}
+bool audio_server_is_tx_active(void)
+{
+    return g_server.devices_ctrl[AUDIO_DEVICE_SPEAKER].tx_count > 0 ||
+           g_server.devices_ctrl[AUDIO_DEVICE_A2DP_SINK].tx_count > 0;
+}
+uint32_t audio_server_get_speaker_tx_empty_total(void)
+{
+    return g_speaker_tx_empty_total;
+}
+void audio_server_set_speaker_tx_draining(void)
+{
+    g_speaker_tx_draining = 1;
+    g_speaker_tx_primed = 0;
 }
 static inline void lock()
 {
@@ -503,6 +521,10 @@ static inline void process_speaker_tx(audio_server_t *server, audio_device_speak
             bf0_audprc_device_write(my->audprc_dev, 0, my->tx_data_tmp, my->tx_dma_size);
 #endif
             my->tx_empty_cnt++;
+            if (g_speaker_tx_primed >= 8 && !g_speaker_tx_draining && !is_suspended && first->fade_out_state == FADE_NONE)
+            {
+                g_speaker_tx_empty_total++;
+            }
             if (!is_suspended && g_ae_log)
             {
                 // Audio Empty
@@ -514,6 +536,8 @@ static inline void process_speaker_tx(audio_server_t *server, audio_device_speak
         }
         else
         {
+            if (g_speaker_tx_primed < 8)
+                g_speaker_tx_primed++;
             my->tx_empty_cnt = 0;
             getnum = rt_ringbuffer32_get(p_rb, my->tx_data_tmp, my->tx_dma_size);
             RT_ASSERT(getnum == my->tx_dma_size);
@@ -2154,7 +2178,7 @@ static int hardware_device_open(audio_device_ctrl_t *device, audio_client_t clie
     {
         if (!device->tx_mixed_pool)
         {
-            uint16_t size = TX_DMA_SIZE * 16;
+            uint32_t size = TX_DMA_SIZE * 64;
 #if TWS_MIX_ENABLE
             if (device->device_type == AUDIO_DEVICE_A2DP_SINK)
             {
@@ -2254,6 +2278,11 @@ static void hardware_device_close(audio_client_t client)
 #if SOFTWARE_TX_MIX_ENABLE
     if (!device->tx_count && device->tx_mixed_pool)
     {
+        if (device->device_type == AUDIO_DEVICE_SPEAKER)
+        {
+            g_speaker_tx_primed = 0;
+            g_speaker_tx_draining = 0;
+        }
         resample_free(device->tx_mixed_pool);
         device->tx_mixed_pool = NULL;
     }
@@ -3479,7 +3508,7 @@ static void client_callback_to_user(audio_client_t c)
     if (c && c->callback)
     {
         struct rt_ringbuffer32 *rb = &c->ring_buf;
-        if (rt_ringbuffer32_space_len(rb) >= rt_ringbuffer32_get_size(rb) / 2)
+        if (rt_ringbuffer32_space_len(rb) >= rt_ringbuffer32_get_size(rb) / 4)
         {
             c->callback(as_callback_cmd_cache_half_empty, c->user_data, 0);
         }
@@ -3689,7 +3718,7 @@ static void client_mix_process(audio_client_t c1, audio_client_t c2, audio_devic
 {
     uint8_t ch;
     uint8_t ch_dst;
-    uint16_t len1 = 0, len2 = 0;
+    uint32_t len1 = 0, len2 = 0;
     struct rt_ringbuffer32 *p_mix_rb = &d->tx_mixed_rb;
 
     int16_t m1[TX_DMA_SIZE / 2];
@@ -4295,6 +4324,8 @@ AUDIO_API int audio_write(audio_client_t handle, uint8_t *data, uint32_t data_le
     if (ret > 0)
     {
         handle->debug_full = 0;
+        if (handle->device_using == AUDIO_DEVICE_SPEAKER)
+            g_speaker_tx_draining = 0;
     }
     return ret;
 #endif
@@ -4322,6 +4353,8 @@ put_raw:
     }
 #endif
     handle->debug_full = 0;
+    if (handle->device_using == AUDIO_DEVICE_SPEAKER)
+        g_speaker_tx_draining = 0;
 
 #if BT_BAP_BROADCAST_SINK
     if (bap_broadcast_sink_is_busy())
@@ -4402,13 +4435,13 @@ AUDIO_API int audio_ioctl(audio_client_t handle, int cmd, void *parameter)
             }
             if (bytes_per_second)
             {
-                *time_ms = cached * 1000 / bytes_per_second;
+                *time_ms = (uint32_t)((uint64_t)cached * 1000u / bytes_per_second);
                 ret = 0;
             }
 #else
             if (bytes_per_second)
             {
-                *time_ms = rt_ringbuffer32_data_len(&handle->ring_buf) * 1000 / bytes_per_second;
+                *time_ms = (uint32_t)((uint64_t)rt_ringbuffer32_data_len(&handle->ring_buf) * 1000u / bytes_per_second);
                 ret = 0;
             }
 #endif
@@ -4448,6 +4481,8 @@ AUDIO_API int audio_ioctl(audio_client_t handle, int cmd, void *parameter)
         handle->fade_out_state = FADE_START;
         handle->fade_out_index = 0;
         handle->fade_out_start_tick = rt_tick_get_millisecond();
+        if (handle->device_using == AUDIO_DEVICE_SPEAKER && (handle->rw_flag & AUDIO_TX))
+            g_speaker_tx_primed = 0;
     }
     else if (cmd == AUDIO_IOCTL_FADE_OUT_STOP)
     {
@@ -4481,6 +4516,11 @@ AUDIO_API int audio_close(audio_client_t handle)
     }
     LOG_I("audio_close type=%d n=%s h=0x%x", handle->audio_type, handle->name, handle);
     handle->magic = ~AUDIO_CLIENT_MAGIC;
+    if (handle->device_using == AUDIO_DEVICE_SPEAKER && (handle->rw_flag & AUDIO_TX))
+    {
+        g_speaker_tx_primed = 0;
+        g_speaker_tx_draining = 1;
+    }
     event = handle->api_event;
 
     lock();

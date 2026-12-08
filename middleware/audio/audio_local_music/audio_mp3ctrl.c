@@ -35,15 +35,15 @@
 
 #define MP3_HANDLE_MAGIC        0x33333333
 
-#define CACHE_BUF_SIZE          (3*MAINBUF_SIZE + 100)
+#define CACHE_BUF_SIZE          (16 * 1024)
 
 
 #define MP3_ONE_STEREO_FRAME_SIZE (MAX_NCHAN * MAX_NGRAN * MAX_NSAMP * 2) /* 2 * 2 * 576 * 2 = 4608 */
 
 #if CFG_AV_SRC /* may send to a2dp sink device */
-    #define MP3_FRAME_CACHE_COUNT (6)  /* if file read slow, such as slow SD/EMMC, should use a larger value */
+    #define MP3_FRAME_CACHE_COUNT (20) /* if file read slow, such as slow SD/EMMC, should use a larger value */
 #else
-    #define MP3_FRAME_CACHE_COUNT (3)
+    #define MP3_FRAME_CACHE_COUNT (8)
 #endif
 
 #define MP3_FRAME_CACHE_SIZE  (MP3_ONE_STEREO_FRAME_SIZE * MP3_FRAME_CACHE_COUNT)
@@ -1002,6 +1002,8 @@ static void mp3ctrl_thread_entry_file(void *parameter)
         {
             uint32_t offset;
             is_paused = 0; //pause
+            if (ctrl->client)
+                audio_server_set_speaker_tx_draining();
             mp3_slist_lock(ctrl);
             mp3_cmt_t  *p_cmd;
             rt_slist_t *first = rt_slist_first(&ctrl->cmd_slist);
@@ -1111,6 +1113,7 @@ static void mp3ctrl_thread_entry_file(void *parameter)
         if (find_sync_in_cache(ctrl) < 0)
         {
             uint32_t cache_time_ms = 150;
+            audio_server_set_speaker_tx_draining();
             audio_ioctl(ctrl->client, AUDIO_IOCTL_FLUSH_TIME_MS, &cache_time_ms);
             rt_thread_mdelay(cache_time_ms + 20);
             if (ctrl->fade_out_state == FADE_START)
@@ -1329,7 +1332,7 @@ static void mp3ctrl_thread_entry_file(void *parameter)
     LOG_I("mp3 exit done");
 }
 
-#define WAV_FRAME_SIZE   1024
+#define WAV_FRAME_SIZE   4096
 static void wave_thread_entry_file(void *parameter)
 {
     uint16_t last_frame_len = WAV_FRAME_SIZE;
@@ -1582,6 +1585,7 @@ check_write_result:
         {
             //wait cache out to speaker
             uint32_t cache_time_ms = 150;
+            audio_server_set_speaker_tx_draining();
             audio_ioctl(ctrl->client, AUDIO_IOCTL_FLUSH_TIME_MS, &cache_time_ms);
             rt_thread_mdelay(cache_time_ms + 20);
             ctrl->is_file_end = 1;

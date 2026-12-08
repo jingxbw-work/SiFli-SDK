@@ -122,7 +122,10 @@ static int serial_fops_close(struct dfs_fd *fd)
 
     device = (rt_device_t)fd->data;
 
-    rt_device_set_rx_indicate(device, RT_NULL);
+    if (device->ref_count <= 1)
+    {
+        rt_device_set_rx_indicate(device, RT_NULL);
+    }
     rt_device_close(device);
 
     return 0;

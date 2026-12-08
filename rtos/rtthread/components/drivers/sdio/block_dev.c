@@ -206,7 +206,7 @@ static rt_bool_t mmcsd_recover_card_state(struct rt_mmcsd_card *card,
         recover_stop.cmd_code = STOP_TRANSMISSION;
         recover_stop.arg = 0;
         recover_stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
-        mmcsd_send_cmd(card->host, &recover_stop, 2);
+        mmcsd_send_cmd(card->host, &recover_stop, 1);
         rt_thread_mdelay(1);
 
         rt_memset(&status_cmd, 0, sizeof(status_cmd));
@@ -216,6 +216,23 @@ static rt_bool_t mmcsd_recover_card_state(struct rt_mmcsd_card *card,
         if (mmcsd_send_cmd(card->host, &status_cmd, 2) != RT_EOK)
             return RT_FALSE;
         state = R1_CURRENT_STATE(status_cmd.resp[0]);
+        if (state == 5 || state == 6)
+        {
+            rt_memset(&recover_stop, 0, sizeof(recover_stop));
+            recover_stop.cmd_code = STOP_TRANSMISSION;
+            recover_stop.arg = 0;
+            recover_stop.flags = RESP_SPI_R1B | RESP_R1B | CMD_AC;
+            mmcsd_send_cmd(card->host, &recover_stop, 1);
+            rt_thread_mdelay(1);
+
+            rt_memset(&status_cmd, 0, sizeof(status_cmd));
+            status_cmd.cmd_code = SEND_STATUS;
+            status_cmd.arg = card->rca << 16;
+            status_cmd.flags = RESP_R1 | CMD_AC;
+            if (mmcsd_send_cmd(card->host, &status_cmd, 2) != RT_EOK)
+                return RT_FALSE;
+            state = R1_CURRENT_STATE(status_cmd.resp[0]);
+        }
     }
     else if (state == 3)
     {
@@ -542,8 +559,8 @@ static rt_size_t rt_mmcsd_read(rt_device_t dev,
         remain_size -= req_size;
     }
 
-    rt_mutex_release(&sdio_mutex);
     rt_sem_release(part->lock);
+    rt_mutex_release(&sdio_mutex);
 
     /* the length of reading must align to SECTOR SIZE */
     if (err)
@@ -596,8 +613,8 @@ static rt_size_t rt_mmcsd_write(rt_device_t dev,
         wr_ptr = (void *)((rt_uint8_t *)wr_ptr + (req_size << 9));
         remain_size -= req_size;
     }
-    rt_mutex_release(&sdio_mutex);
     rt_sem_release(part->lock);
+    rt_mutex_release(&sdio_mutex);
 
     /* the length of reading must align to SECTOR SIZE */
     if (err)
@@ -886,7 +903,7 @@ rt_int32_t rt_mmcsd_blk_probe(struct rt_mmcsd_card *card)
                                              card->host->max_blk_size) >> 9);
 
             if (0 == sdio_mutex.parent.parent.name[0])
-                rt_mutex_init(&sdio_mutex, "sdio_mutex", RT_IPC_FLAG_FIFO);
+                rt_mutex_init(&sdio_mutex, "sdio_mutex", RT_IPC_FLAG_PRIO);
             /* get the first partition */
 #if !defined(CFG_FACTORY_DEBUG)
             status = dfs_filesystem_get_partition(&blk_dev->part, sector, i);
@@ -894,7 +911,7 @@ rt_int32_t rt_mmcsd_blk_probe(struct rt_mmcsd_card *card)
             {
                 rt_snprintf(dname, 4, "sd%d",  i);
                 rt_snprintf(sname, 8, "sem_sd%d",  i);
-                blk_dev->part.lock = rt_sem_create(sname, 1, RT_IPC_FLAG_FIFO);
+                blk_dev->part.lock = rt_sem_create(sname, 1, RT_IPC_FLAG_PRIO);
 
                 /* register mmcsd device */
                 blk_dev->dev.type = RT_Device_Class_Block;
@@ -932,7 +949,7 @@ rt_int32_t rt_mmcsd_blk_probe(struct rt_mmcsd_card *card)
                     blk_dev->part.offset += RT_MMCSD_USER_OFFSET;
 #endif
                     blk_dev->part.size   = 0;
-                    blk_dev->part.lock = rt_sem_create("sem_sd0", 1, RT_IPC_FLAG_FIFO);
+                    blk_dev->part.lock = rt_sem_create("sem_sd0", 1, RT_IPC_FLAG_PRIO);
 
                     /* register mmcsd device */
                     blk_dev->dev.type  = RT_Device_Class_Block;
@@ -1060,7 +1077,7 @@ void rt_mmcsd_blk_device_create(const char *dev_name, const char *part_name, siz
     blk_dev->part.offset = offset;
     blk_dev->part.size   = size;
     rt_snprintf(sname, sizeof(sname) - 1, "blk_%s", part_name);
-    blk_dev->part.lock = rt_sem_create(sname, 1, RT_IPC_FLAG_FIFO);
+    blk_dev->part.lock = rt_sem_create(sname, 1, RT_IPC_FLAG_PRIO);
 
     /* register mmcsd device */
     blk_dev->dev.type  = RT_Device_Class_Block;

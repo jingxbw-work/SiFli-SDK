@@ -79,6 +79,10 @@ static int elm_result_to_dfs(FRESULT result)
         status = -EINVAL;
         break;
 
+    case FR_TIMEOUT:
+        status = -ETIMEDOUT;
+        break;
+
     default:
         status = -1;
         break;
@@ -1686,7 +1690,7 @@ int ff_cre_syncobj(BYTE drv, FF_SYNC_t *m)
     rt_mutex_t mutex;
 
     rt_snprintf(name, sizeof(name), "fat%d", drv);
-    mutex = rt_mutex_create(name, RT_IPC_FLAG_FIFO);
+    mutex = rt_mutex_create(name, RT_IPC_FLAG_PRIO);
     if (mutex != RT_NULL)
     {
         *m = mutex;

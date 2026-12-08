@@ -685,7 +685,10 @@ RETRY_CMD:
     }
     else
     {
-        HAL_SDMMC_SET_TIMEOUT(instance, sdio->cmd_to);
+        uint32_t to = sdio->cmd_to;
+        if (cmd->cmd_code == STOP_TRANSMISSION && to > 4U)
+            to /= 4U;
+        HAL_SDMMC_SET_TIMEOUT(instance, to);
     }
 
     /* Discard any stale IRQ event before arming a new command. */
@@ -721,9 +724,11 @@ RETRY_CMD:
     {
         rthw_sdio_abort_dma(sdio, data);
         rt_event_control(&sdio->event, RT_IPC_CMD_RESET, RT_NULL);
-        /* Memory block commands must return to block_dev/rthw_sdio_request so
-         * STOP_TRANSMISSION and SEND_STATUS card recovery run before retrying. */
-        if (rthw_sdio_is_mem_data_cmd(cmd))
+        /* Memory block commands and STOP_TRANSMISSION must return promptly to
+         * block_dev recovery so SEND_STATUS can verify card state without
+         * holding the FatFS/SDIO mutexes for seconds if the card already left
+         * DATA/RCV state and ignores CMD12. */
+        if (rthw_sdio_is_mem_data_cmd(cmd) || cmd->cmd_code == STOP_TRANSMISSION)
         {
             if (cmd->err == RT_EOK)
                 cmd->err = -RT_ERROR;
@@ -1237,7 +1242,7 @@ struct rt_mmcsd_host *sdio_host_create(struct rthw_sdio *sdio)
     }
 
     rt_event_init(&sdio->event, config->name, RT_IPC_FLAG_FIFO);
-    rt_mutex_init(&sdio->mutex, config->name, RT_IPC_FLAG_FIFO);
+    rt_mutex_init(&sdio->mutex, config->name, RT_IPC_FLAG_PRIO);
 
     /* set host defautl attributes */
     rt_strncpy(host->name, config->name, sizeof(host->name) - 1);

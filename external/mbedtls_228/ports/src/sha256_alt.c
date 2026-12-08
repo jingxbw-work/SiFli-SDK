@@ -1,192 +1,238 @@
 /*
- *  FIPS-180-2 compliant SHA-256 implementation
- *
- *  Copyright (C) 2006-2015, ARM Limited, All Rights Reserved
- *  SPDX-License-Identifier: Apache-2.0
- *
- *  Licensed under the Apache License, Version 2.0 (the "License"); you may
- *  not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *  http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
- *  WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
- *  This file is part of mbed TLS (https://tls.mbed.org)
+ * SPDX-License-Identifier: Apache-2.0
+ * SF32LB57X Hardware HASH_ACC SHA-224/SHA-256 implementation for mbedTLS
  */
-/*
- *  The SHA-256 Secure Hash Standard was published by NIST in 2002.
- *
- *  http://csrc.nist.gov/publications/fips/fips180-2/fips180-2.pdf
- */
-
 #if !defined(MBEDTLS_CONFIG_FILE)
 #include "mbedtls/config.h"
 #else
 #include MBEDTLS_CONFIG_FILE
 #endif
 
-#if defined(MBEDTLS_SHA256_C)
+#if defined(MBEDTLS_SHA256_C) && defined(MBEDTLS_SHA256_ALT)
 
-#include "sha256_alt.h"
+#include "mbedtls/sha256.h"
+#include "mbedtls/platform_util.h"
+
 #include <string.h>
 #include <rtthread.h>
-#include <rtdevice.h>
-#include <stdio.h>
+#include "bf0_hal.h"
+#include "drv_aes.h"
 
-#define DBG_SECTION_NAME "SHA256_ALT"
-#define DBG_LEVEL DBG_INFO
-#include <rtdbg.h>
+/* Aligned non-cacheable L1 SRAM bounce buffer for unaligned/ITCM/padding blocks. */
+static uint8_t s_sha256_bounce[512] __attribute__((aligned(32)));
 
-#if defined(MBEDTLS_SHA256_ALT)
-
-void mbedtls_sha256_init(mbedtls_sha256_context *ctx)
+static inline int sha256_addr_dma_direct(const uint8_t *p)
 {
-    if (ctx)
+    uint32_t addr = (uint32_t)(uintptr_t)p;
+    if ((addr & 3U) != 0U)
+        return 0;
+    if (HPSYS_RAM_IN_ITCM(addr))
+        return 0;
+    if (!HCPU_IS_SRAM_ADDR(addr) && !IS_DCACHED_RAM(addr))
+        return 0;
+    return 1;
+}
+
+static int sha256_hw_compress(mbedtls_sha256_context *ctx, const uint8_t *data, size_t nblocks)
+{
+    uint8_t algo = ctx->is224 ? HASH_ALGO_SHA224 : HASH_ALGO_SHA256;
+    HAL_StatusTypeDef st = HAL_OK;
+
+    if (nblocks == 0)
+        return 0;
+
+    drv_aes_lock();
+
+    if (sha256_addr_dma_direct(data))
     {
-        *ctx = rt_hwcrypto_hash_create(rt_hwcrypto_dev_default(), HWCRYPTO_TYPE_SHA2);
-        LOG_D("sha2 init ctx[%08x]", *ctx);
+        size_t bytes = nblocks * 64U;
+        if (HAL_HASH_init(ctx->has_state ? ctx->state : NULL, algo, 0) != 0)
+        {
+            drv_aes_unlock();
+            return MBEDTLS_ERR_SHA256_HW_ACCEL_FAILED;
+        }
+        st = HAL_HASH_run((uint8_t *)data, (int)bytes, 0);
+        if (st == HAL_OK)
+        {
+            HAL_HASH_result((uint8_t *)ctx->state);
+            ctx->has_state = 1;
+        }
     }
     else
     {
-        LOG_E("sha2 init. but ctx is null");
+        size_t rem_blocks = nblocks;
+        const uint8_t *src = data;
+        while (rem_blocks > 0 && st == HAL_OK)
+        {
+            size_t chunk_blocks = rem_blocks > (sizeof(s_sha256_bounce) / 64U)
+                                      ? (sizeof(s_sha256_bounce) / 64U)
+                                      : rem_blocks;
+            size_t chunk_bytes = chunk_blocks * 64U;
+            memcpy(s_sha256_bounce, src, chunk_bytes);
+            if (HAL_HASH_init(ctx->has_state ? ctx->state : NULL, algo, 0) != 0)
+            {
+                st = HAL_ERROR;
+                break;
+            }
+            st = HAL_HASH_run(s_sha256_bounce, (int)chunk_bytes, 0);
+            if (st == HAL_OK)
+            {
+                HAL_HASH_result((uint8_t *)ctx->state);
+                ctx->has_state = 1;
+            }
+            src += chunk_bytes;
+            rem_blocks -= chunk_blocks;
+        }
     }
+
+    drv_aes_unlock();
+    return (st == HAL_OK) ? 0 : MBEDTLS_ERR_SHA256_HW_ACCEL_FAILED;
+}
+
+void mbedtls_sha256_init(mbedtls_sha256_context *ctx)
+{
+    if (!ctx)
+        return;
+    memset(ctx, 0, sizeof(*ctx));
 }
 
 void mbedtls_sha256_free(mbedtls_sha256_context *ctx)
 {
-    if (ctx)
-    {
-        LOG_D("sha2 free ctx[%08x]", *ctx);
-        rt_hwcrypto_hash_destroy(*ctx);
-    }
-    else
-    {
-        LOG_E("sha2 free. but ctx is null");
-    }
+    if (!ctx)
+        return;
+    mbedtls_platform_zeroize(ctx, sizeof(*ctx));
 }
 
-void mbedtls_sha256_clone(mbedtls_sha256_context *dst,
-                          const mbedtls_sha256_context *src)
+void mbedtls_sha256_clone(mbedtls_sha256_context *dst, const mbedtls_sha256_context *src)
 {
-    if (dst && src)
-    {
-        LOG_D("sha2 clone des[%08x] src[%08x]", *dst, *src);
-        rt_hwcrypto_hash_cpy(*dst, *src);
-    }
-    else
-    {
-        LOG_E("sha2 clone. but dst or src is null");
-    }
+    if (!dst || !src)
+        return;
+    *dst = *src;
 }
 
-/*
- * SHA-256 context setup
- */
 int mbedtls_sha256_starts_ret(mbedtls_sha256_context *ctx, int is224)
 {
-    if (ctx)
-    {
-        LOG_D("sha2-%s starts ctx[%08x]", is224 ? "224" : "256", *ctx);
-        if (is224)
-        {
-            rt_hwcrypto_hash_set_type(*ctx, HWCRYPTO_TYPE_SHA224);
-        }
-        else
-        {
-            rt_hwcrypto_hash_set_type(*ctx, HWCRYPTO_TYPE_SHA256);
-        }
-        rt_hwcrypto_hash_reset(*ctx);
-    }
-    else
-    {
-        LOG_E("sha2 starts. but ctx is null");
-    }
+    if (!ctx || (is224 != 0 && is224 != 1))
+        return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
 
-    return (0);
-}
-
-#if !defined(MBEDTLS_DEPRECATED_REMOVED)
-void mbedtls_sha256_starts(mbedtls_sha256_context *ctx,
-                           int is224)
-{
-    mbedtls_sha256_starts_ret(ctx, is224);
-}
-#endif
-
-#if !defined(MBEDTLS_SHA256_PROCESS_ALT)
-int mbedtls_internal_sha256_process(mbedtls_sha256_context *ctx,
-                                    const unsigned char data[64])
-{
-    return mbedtls_sha256_update_ret(ctx, data, 64);
-}
-
-#if !defined(MBEDTLS_DEPRECATED_REMOVED)
-void mbedtls_sha256_process(mbedtls_sha256_context *ctx,
-                            const unsigned char data[64])
-{
-    mbedtls_internal_sha256_process(ctx, data);
-}
-#endif
-#endif /* !MBEDTLS_SHA256_PROCESS_ALT */
-
-/*
- * SHA-256 process buffer
- */
-int mbedtls_sha256_update_ret(mbedtls_sha256_context *ctx, const unsigned char *input,
-                              size_t ilen)
-{
-    if (ctx)
-    {
-        LOG_D("sha2 update ctx[%08x] len:%d in:%08x", *ctx, ilen, input);
-        rt_hwcrypto_hash_update(*ctx, input, ilen);
-    }
-    else
-    {
-        LOG_E("sha2 update. but ctx is null");
-    }
-
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->is224 = (uint8_t)is224;
     return 0;
 }
 
 #if !defined(MBEDTLS_DEPRECATED_REMOVED)
-void mbedtls_sha256_update(mbedtls_sha256_context *ctx,
-                           const unsigned char *input,
-                           size_t ilen)
+void mbedtls_sha256_starts(mbedtls_sha256_context *ctx, int is224)
 {
-    mbedtls_sha256_update_ret(ctx, input, ilen);
+    (void)mbedtls_sha256_starts_ret(ctx, is224);
 }
 #endif
 
-/*
- * SHA-256 final digest
- */
+int mbedtls_internal_sha256_process(mbedtls_sha256_context *ctx, const unsigned char data[64])
+{
+    if (!ctx || !data)
+        return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
+    return sha256_hw_compress(ctx, data, 1);
+}
+
+#if !defined(MBEDTLS_DEPRECATED_REMOVED)
+void mbedtls_sha256_process(mbedtls_sha256_context *ctx, const unsigned char data[64])
+{
+    (void)mbedtls_internal_sha256_process(ctx, data);
+}
+#endif
+
+int mbedtls_sha256_update_ret(mbedtls_sha256_context *ctx, const unsigned char *input, size_t ilen)
+{
+    int ret;
+
+    if (!ctx)
+        return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
+    if (ilen == 0)
+        return 0;
+    if (!input)
+        return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
+
+    ctx->total_bytes += (uint64_t)ilen;
+
+    if (ctx->buffered > 0)
+    {
+        size_t fill = 64U - ctx->buffered;
+        if (ilen < fill)
+        {
+            memcpy(ctx->buffer + ctx->buffered, input, ilen);
+            ctx->buffered = (uint8_t)(ctx->buffered + ilen);
+            return 0;
+        }
+        memcpy(ctx->buffer + ctx->buffered, input, fill);
+        ret = sha256_hw_compress(ctx, ctx->buffer, 1);
+        if (ret != 0)
+            return ret;
+        input += fill;
+        ilen -= fill;
+        ctx->buffered = 0;
+    }
+
+    size_t nblocks = ilen >> 6;
+    if (nblocks > 0)
+    {
+        ret = sha256_hw_compress(ctx, input, nblocks);
+        if (ret != 0)
+            return ret;
+        size_t consumed = nblocks << 6;
+        input += consumed;
+        ilen -= consumed;
+    }
+
+    if (ilen > 0)
+    {
+        memcpy(ctx->buffer, input, ilen);
+        ctx->buffered = (uint8_t)ilen;
+    }
+    return 0;
+}
+
+#if !defined(MBEDTLS_DEPRECATED_REMOVED)
+void mbedtls_sha256_update(mbedtls_sha256_context *ctx, const unsigned char *input, size_t ilen)
+{
+    (void)mbedtls_sha256_update_ret(ctx, input, ilen);
+}
+#endif
+
 int mbedtls_sha256_finish_ret(mbedtls_sha256_context *ctx, unsigned char output[32])
 {
-    if (ctx)
-    {
-        LOG_D("sha2 finish ctx[%08x] out:%08x", *ctx, output);
-        rt_hwcrypto_hash_finish(*ctx, output, 32);
-    }
-    else
-    {
-        LOG_E("sha2 finish. but ctx is null");
-    }
+    uint8_t pad[128];
+    size_t pad_blocks;
+    uint64_t total_bits;
+    int ret;
 
+    if (!ctx || !output)
+        return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
+
+    memset(pad, 0, sizeof(pad));
+    if (ctx->buffered > 0)
+        memcpy(pad, ctx->buffer, ctx->buffered);
+    pad[ctx->buffered] = 0x80U;
+
+    pad_blocks = (ctx->buffered < 56U) ? 1U : 2U;
+    total_bits = ctx->total_bytes << 3;
+    size_t len_off = pad_blocks * 64U - 8U;
+    for (int i = 0; i < 8; i++)
+        pad[len_off + (size_t)i] = (uint8_t)(total_bits >> (56 - i * 8));
+
+    ret = sha256_hw_compress(ctx, pad, pad_blocks);
+    mbedtls_platform_zeroize(pad, sizeof(pad));
+    if (ret != 0)
+        return ret;
+
+    memcpy(output, ctx->state, ctx->is224 ? 28U : 32U);
     return 0;
 }
 
 #if !defined(MBEDTLS_DEPRECATED_REMOVED)
-void mbedtls_sha256_finish(mbedtls_sha256_context *ctx,
-                           unsigned char output[32])
+void mbedtls_sha256_finish(mbedtls_sha256_context *ctx, unsigned char output[32])
 {
-    mbedtls_sha256_finish_ret(ctx, output);
+    (void)mbedtls_sha256_finish_ret(ctx, output);
 }
 #endif
 
-#endif /* MBEDTLS_SELF_TEST */
-#endif /* MBEDTLS_SHA256_C */
+#endif /* MBEDTLS_SHA256_C && MBEDTLS_SHA256_ALT */

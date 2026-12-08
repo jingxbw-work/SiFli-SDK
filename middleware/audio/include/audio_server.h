@@ -387,6 +387,9 @@ void audio_set_tws_volume_type(uint8_t is_relative);
 void audio_register_10ms_tx_dma_callback(void (*callback)(void *), void *p);
 void audio_unregister_10ms_tx_dma_callback(void (*callback)(void *));
 bool audio_server_is_ble_src_enable(void);
+bool audio_server_is_tx_active(void);
+uint32_t audio_server_get_speaker_tx_empty_total(void);
+void audio_server_set_speaker_tx_draining(void);
 rt_device_t audio_get_audprc_dev(void);
 #ifdef __cplusplus
 }
