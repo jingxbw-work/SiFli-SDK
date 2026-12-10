@@ -16,27 +16,6 @@ extern "C" {
 #include "audioproc.h"
 #include "audio_mem.h"
 
-#ifdef RT_USING_MEMHEAP_OWNER
-/* Optional allocation boundary on the serialized audio server thread.
- * reserve can reject before touching hardware. Each element is a separate
- * SRAM allocation. A zero count leaves estimation to the implementation.
- * enter scopes the allocations. A reservation without enter spans a route
- * change. Pair each success with end using the same enter value.
- * settle runs after hardware close has freed its buffers. */
-void *audio_device_memory_reserve(void *key, const size_t *allocations, size_t count, bool enter);
-void audio_device_memory_end(void *cookie, bool enter, bool active);
-void audio_device_memory_settle(void *key, bool active);
-/* Optional controller lifetime. begin installs an allocation context until
- * end; release follows decoder/audio shutdown, and may run on another thread. */
-void *audio_stream_memory_begin(void);
-void audio_stream_memory_end(void *cookie);
-void audio_stream_memory_release(void *cookie);
-/* Serial controller boundary: pause follows output shutdown and quiescence;
- * resume must succeed before decoding or output allocation starts again. */
-rt_err_t audio_stream_memory_pause(void *cookie);
-rt_err_t audio_stream_memory_resume(void *cookie);
-#endif
-
 #define AUDIO_DBG_LVL           LOG_LVL_INFO
 
 #define AUDIO_MAX_VOLUME        (15)
@@ -213,15 +192,6 @@ struct audio_device
 };
 
 typedef int (*audio_server_callback_func)(audio_server_callback_cmt_t cmd, void *callback_userdata, uint32_t reserved);
-
-#ifdef RT_USING_THREAD_MEM_CONTEXT
-/* Opaque registration context. Successful capture owns one reference until
- * release, after the final callback. invoke restores the executor on return. */
-rt_err_t audio_callback_context_capture(rt_uint32_t *context);
-void audio_callback_context_release(rt_uint32_t context);
-int audio_callback_context_invoke(rt_uint32_t context, audio_server_callback_func callback,
-                                 audio_server_callback_cmt_t command, void *data, uint32_t value);
-#endif
 
 audio_client_t audio_open(audio_type_t audio_type, audio_rwflag_t rwflag, audio_parameter_t *paramter, audio_server_callback_func callback, void *callback_userdata);
 audio_client_t audio_open2(audio_type_t audio_type, audio_rwflag_t rwflag, audio_parameter_t *paramter, audio_server_callback_func callback, void *callback_userdata, audio_device_e fixed_device);

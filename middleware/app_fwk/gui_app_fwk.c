@@ -168,15 +168,7 @@ static rt_err_t send_msg_to_gui_app_task(gui_app_msg_t *msg)
     rt_err_t err;
     gui_app_msg_t *p_msg;
 
-    /* The framework owns queued messages across application scope changes. */
-#ifdef RT_USING_THREAD_MEM_CONTEXT
-    rt_uint32_t context = rt_thread_mem_context_get(RT_NULL);
-    rt_thread_mem_context_set(RT_NULL, 0);
-#endif
     p_msg = rt_malloc(sizeof(*p_msg));
-#ifdef RT_USING_THREAD_MEM_CONTEXT
-    rt_thread_mem_context_set(RT_NULL, context);
-#endif
     if (!p_msg)
     {
         LOG_E("Malloc app framework message failed");

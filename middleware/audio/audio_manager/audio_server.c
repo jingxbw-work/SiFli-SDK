@@ -1340,16 +1340,14 @@ static void start_txrx(audio_device_speaker_t *my, bool is_modem)
         LOG_I("wait rx start");
         rt_err_t got = rt_event_recv(my->event, 1, RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR, 500, NULL) ;
         LOG_I("got rx start %d", got);
-#ifdef RT_USING_MEMHEAP_OWNER
-        /* Complete a late RX start before open returns its unused peak. The
-         * IRQ claims the same flag before starting RX, so exactly one path
-         * performs the start even when the bounded wait expires. */
+        /* Complete a late RX start before open returns. The IRQ claims the
+         * same flag before starting RX, so exactly one path performs the start
+         * even when the bounded wait expires. */
         rt_base_t level = rt_hw_interrupt_disable();
         int start_pending = my->is_wait_rx_start;
         my->is_wait_rx_start = 0;
         rt_hw_interrupt_enable(level);
         if (start_pending) start_rx(my);
-#endif
     }
 #endif
 }
@@ -2106,65 +2104,9 @@ static int hfp_device_input_callback(audio_server_callback_cmt_t cmd, const uint
     return 0;
 }
 
-#ifdef RT_USING_MEMHEAP_OWNER
-RT_WEAK void *audio_device_memory_reserve(void *key, const size_t *allocations, size_t count, bool enter)
-{ (void)allocations; (void)count; (void)enter; return key; }
-RT_WEAK void audio_device_memory_end(void *cookie, bool enter, bool active)
-{ (void)cookie; (void)enter; (void)active; }
-RT_WEAK void audio_device_memory_settle(void *key, bool active) { (void)key; (void)active; }
-RT_WEAK void *audio_stream_memory_begin(void) { return (void *)1; }
-RT_WEAK void audio_stream_memory_end(void *cookie) { (void)cookie; }
-RT_WEAK void audio_stream_memory_release(void *cookie) { (void)cookie; }
-RT_WEAK rt_err_t audio_stream_memory_pause(void *cookie) { (void)cookie; return RT_EOK; }
-RT_WEAK rt_err_t audio_stream_memory_resume(void *cookie) { (void)cookie; return RT_EOK; }
-
-static void *reserve_device_memory(audio_device_ctrl_t *device, audio_client_t client, bool enter)
-{
-#if !defined(AUDIO_TX_USING_I2S) && !defined(BSP_AUDCODEC_DAC0_DMA) && !defined(BSP_AUDCODEC_DAC1_DMA) && \
-    !defined(BT_BAP_BROADCAST_SOURCE) && !defined(BT_BAP_BROADCAST_SINK)
-    if (device->device_type == AUDIO_DEVICE_SPEAKER && device->device.open == audio_device_speaker_open &&
-        client->rw_flag == AUDIO_TX && !device->rx_count && !client->parameter.is_need_3a &&
-        !get_server()->device_speaker_private.is_need_3a &&
-        client->audio_type != AUDIO_TYPE_BT_VOICE && client->audio_type != AUDIO_TYPE_MODEM_VOICE)
-    {
-        /* Built-in codec TX opens both replay queues and the AUDPRC read pipe. */
-        struct audio_queue_item_layout { const void *data; rt_size_t size; };
-        const size_t queue = sizeof(struct audio_queue_item_layout) * CFG_AUDIO_REPLAY_QUEUE_COUNT;
-        const size_t allocations[] = {
-            TX_DMA_SIZE,
-#ifdef BSP_AUDPRC_TX0_DMA
-            TX_DMA_SIZE,
-#endif
-            sizeof(struct rt_audio_replay), queue,
-            sizeof(struct rt_audio_replay), queue,
-            sizeof(struct rt_audio_record), sizeof(struct rt_audio_pipe),
-            CFG_AUDIO_RECORD_PIPE_SIZE, sizeof(struct rt_event),
-        };
-        return audio_device_memory_reserve(device, allocations, sizeof(allocations) / sizeof(allocations[0]), enter);
-    }
-#else
-    (void)client;
-#endif
-    return audio_device_memory_reserve(device, NULL, 0, enter);
-}
-#endif
-
-#ifdef RT_USING_THREAD_MEM_CONTEXT
-RT_WEAK rt_err_t audio_callback_context_capture(rt_uint32_t *context)
-{ *context = 0; return RT_EOK; }
-RT_WEAK void audio_callback_context_release(rt_uint32_t context) { (void)context; }
-RT_WEAK int audio_callback_context_invoke(rt_uint32_t context, audio_server_callback_func callback,
-                                        audio_server_callback_cmt_t command, void *data, uint32_t value)
-{ (void)context; return callback(command, data, value); }
-#endif
-
 static int hardware_device_open(audio_device_ctrl_t *device, audio_client_t client)
 {
     int ret;
-#ifdef RT_USING_MEMHEAP_OWNER
-    void *memory_cookie = reserve_device_memory(device, client, true);
-    if (!memory_cookie) return -RT_ENOMEM;
-#endif
 
     LOG_I("%s in: r=%d t=%d b=%d d=%d c=0x%p f=%d", __FUNCTION__,
           device->rx_count, device->tx_count, device->is_busy, device->device_type, client, client->rw_flag);
@@ -2229,9 +2171,6 @@ static int hardware_device_open(audio_device_ctrl_t *device, audio_client_t clie
         device->rx_count++;
     }
     device->is_busy = 1;
-#ifdef RT_USING_MEMHEAP_OWNER
-    audio_device_memory_end(memory_cookie, true, true);
-#endif
     LOG_I("%s out: rx=%d tx=%d b=%d", __FUNCTION__, device->rx_count, device->tx_count, device->is_busy);
     return ret;
 }
@@ -2295,9 +2234,6 @@ static void hardware_device_close(audio_client_t client)
         hfp_dev_input_buf = NULL;
         hfp_dev_input_buf_offset = 0;
     }
-#ifdef RT_USING_MEMHEAP_OWNER
-    audio_device_memory_settle(device, device->rx_count || device->tx_count);
-#endif
 
     LOG_I("%s out: r=%d t=%d b=%d", __FUNCTION__, device->rx_count, device->tx_count, device->is_busy);
 }
@@ -2447,9 +2383,6 @@ static void audio_device_open(audio_server_t *server, audio_client_t client)
     audio_device_ctrl_t *device;
     audio_client_t low = NULL;
     audio_client_t hight = NULL;
-#ifdef RT_USING_MEMHEAP_OWNER
-    void *memory_reservation = NULL;
-#endif
 
     audio_device_e want_device = server->private_device[client->audio_type];
     if (want_device == AUDIO_DEVICE_NO_INIT)
@@ -2479,10 +2412,6 @@ static void audio_device_open(audio_server_t *server, audio_client_t client)
     LOG_I("%s in d=%d busy=%d reg=%d c=%p", __FUNCTION__, device->device_type, device->is_busy, device->is_registerd, client);
 
     device_print_current_client(device);
-#ifdef RT_USING_MEMHEAP_OWNER
-    memory_reservation = reserve_device_memory(device, client, false);
-    if (!memory_reservation) goto suspend_new_exit;
-#endif
 
 #if !MULTI_CLIENTS_AT_WORKING
     if (server->only_one_client)
@@ -2617,29 +2546,13 @@ tx_mix_check:
         RT_ASSERT(device_get_tx_num_in_running(device) == 0);
         RT_ASSERT(device_get_rx_in_running(device) == NULL);
         rt_list_insert_before(&device->running_client_list, &client->node);
-#ifdef RT_USING_MEMHEAP_OWNER
-        ret =
-#endif
         hardware_device_open(device, client);
     }
     else
     {
         rt_list_insert_before(&device->running_client_list, &client->node);
-#ifdef RT_USING_MEMHEAP_OWNER
-        ret =
-#endif
         hardware_device_open(device, client);
     }
-#ifdef RT_USING_MEMHEAP_OWNER
-    if (ret != RT_EOK)
-    {
-        rt_list_remove(&client->node);
-#if !MULTI_CLIENTS_AT_WORKING
-        server->only_one_client = NULL;
-#endif
-        goto suspend_new_exit;
-    }
-#endif
 
     if (client->callback)
     {
@@ -2650,9 +2563,6 @@ tx_mix_check:
 suspend_new_exit:
     device_suspend_one_client(device, client);
 Exit:
-#ifdef RT_USING_MEMHEAP_OWNER
-    audio_device_memory_end(memory_reservation, false, device->rx_count || device->tx_count);
-#endif
     LOG_I("%s out", __FUNCTION__);
     device_print_current_client(device);
 }
@@ -2787,11 +2697,6 @@ static inline bool change_device(audio_client_t running, audio_device_ctrl_t *de
         return false;
     }
 
-#ifdef RT_USING_MEMHEAP_OWNER
-    void *memory_reservation = reserve_device_memory(dev_new, running, false);
-    if (!memory_reservation) return false;
-#endif
-
     //step 1: check rx client, only one rx client can use this device
     if (rt_list_isempty(&dev_new->running_client_list))
     {
@@ -2808,9 +2713,6 @@ static inline bool change_device(audio_client_t running, audio_device_ctrl_t *de
     else if (running->rw_flag & AUDIO_RX)
     {
         LOG_I("dennied: rw=%d contain rx", running->rw_flag);
-#ifdef RT_USING_MEMHEAP_OWNER
-        audio_device_memory_end(memory_reservation, false, dev_new->rx_count || dev_new->tx_count);
-#endif
         return false;
     }
 
@@ -2823,9 +2725,6 @@ static inline bool change_device(audio_client_t running, audio_device_ctrl_t *de
         {
             LOG_I("dennied: two tx");
             device_suspend_one_client(dev_new, running);
-#ifdef RT_USING_MEMHEAP_OWNER
-            audio_device_memory_end(memory_reservation, false, dev_new->rx_count || dev_new->tx_count);
-#endif
             return false;
         }
         else if (tx_num == 1)
@@ -2835,9 +2734,6 @@ static inline bool change_device(audio_client_t running, audio_device_ctrl_t *de
             {
                 LOG_I("dennied: can't mix");
                 device_suspend_one_running_client(dev_new, running);
-#ifdef RT_USING_MEMHEAP_OWNER
-                audio_device_memory_end(memory_reservation, false, dev_new->rx_count || dev_new->tx_count);
-#endif
                 return false;
             }
         }
@@ -2871,9 +2767,6 @@ static inline bool change_device(audio_client_t running, audio_device_ctrl_t *de
 
     device_print_current_client(dev_new);
     LOG_I("%s out", __FUNCTION__);
-#ifdef RT_USING_MEMHEAP_OWNER
-    audio_device_memory_end(memory_reservation, false, dev_new->rx_count || dev_new->tx_count);
-#endif
     return true;
 }
 
@@ -2978,9 +2871,7 @@ inline static void audio_client_stop(audio_client_t client)
     audio_type_t audio_type;
     audio_server_t *server = get_server();
     RT_ASSERT(client);
-#ifdef RT_USING_MEMHEAP_OWNER
     rt_event_t closed_event = client->api_event;
-#endif
     audio_type = client->audio_type;
     LOG_I("audio_client_stop 0x%x %s pm_debug=%d", client, client->name, audio_pm_debug);
     client->is_suspended = 1;
@@ -3016,9 +2907,6 @@ inline static void audio_client_stop(audio_client_t client)
         rt_ringbuffer32_reset(&client->ring_buf);
         audio_mem_free(client->ring_pool);
         client->magic = 0;
-#ifndef RT_USING_MEMHEAP_OWNER
-        rt_event_send(client->api_event, 1);
-#endif
         audio_mem_free(client);
         goto Exit;
     }
@@ -3027,9 +2915,6 @@ inline static void audio_client_stop(audio_client_t client)
 
     audio_mem_free(client->ring_pool);
     client->magic = 0;
-#ifndef RT_USING_MEMHEAP_OWNER
-    rt_event_send(client->api_event, 1);
-#endif
 #if SOFTWARE_TX_MIX_ENABLE
     if (client->resample)
     {
@@ -3064,10 +2949,8 @@ Exit:
 
     RT_ASSERT(audio_pm_debug >= 0);
     LOG_I("audio_client_stop out pm=%d", audio_pm_debug);
-#ifdef RT_USING_MEMHEAP_OWNER
-    /* The caller may suspend its credit immediately after this acknowledgement. */
+    /* Signal completion only after client/resampler frees have finished. */
     rt_event_send(closed_event, 1);
-#endif
 }
 
 inline static int audio_process_cmd(audio_server_t *server)
