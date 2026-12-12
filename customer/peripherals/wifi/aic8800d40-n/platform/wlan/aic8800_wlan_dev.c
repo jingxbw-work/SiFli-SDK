@@ -38,6 +38,9 @@
 
 /* RT-Thread Wi-Fi device framework (CPPPATH injected by SConscript from components/drivers/wlan) */
 #include "wlan_dev.h"
+#ifdef RT_WLAN_PROT_LWIP_PBUF_FORCE
+    #include "lwip/pbuf.h"
+#endif
 
 /* AIC8800 host lib control plane API + types */
 #include "wifi_api.h"     /* aic_wifi_scan / start_sta / start_ap / stop_sta / rssi / mode_set / set_ps_lvl */
@@ -76,23 +79,29 @@ static int g_channel   = 0;   /* set_channel cache, takes effect on softap (STA 
  */
 static void aic8800_report_scan_results(struct rt_wlan_device *wlan)
 {
-    static wifi_ap_list_t ap_list;   /* static: ~3KB, avoids stack pressure in the event context (AIC wifi task) */
+    wifi_ap_list_t *ap_list;
     struct rt_wlan_info info;
     struct rt_wlan_buff buff;
     int i, cnt;
 
-    rt_memset(&ap_list, 0, sizeof(ap_list));
-    aic_wifi_getscan(&ap_list);
+    ap_list = (wifi_ap_list_t *)rt_calloc(1, sizeof(*ap_list));
+    if (ap_list == RT_NULL)
+    {
+        LOG_W("scan report: alloc ap_list failed");
+        rt_wlan_dev_indicate_event_handle(wlan, RT_WLAN_DEV_EVT_SCAN_DONE, RT_NULL);
+        return;
+    }
+    aic_wifi_getscan(ap_list);
 
     buff.data = &info;
     buff.len  = sizeof(info);
 
-    cnt = (int)ap_list.ap_count;
+    cnt = (int)ap_list->ap_count;
     if (cnt > MAX_AP_COUNT) cnt = MAX_AP_COUNT;
 
     for (i = 0; i < cnt; i++)
     {
-        wifi_ap_info_t *ap = &ap_list.ap_info[i];
+        wifi_ap_info_t *ap = &ap_list->ap_info[i];
         int slen = 0;
         while (slen < (int)sizeof(ap->ssid) && ap->ssid[slen] != 0) slen++;
 
@@ -112,6 +121,7 @@ static void aic8800_report_scan_results(struct rt_wlan_device *wlan)
         rt_wlan_dev_indicate_event_handle(wlan, RT_WLAN_DEV_EVT_SCAN_REPORT, &buff);
     }
 
+    rt_free(ap_list);
     rt_wlan_dev_indicate_event_handle(wlan, RT_WLAN_DEV_EVT_SCAN_DONE, RT_NULL);
     LOG_I("scan done: %d AP reported", cnt);
 }
@@ -408,7 +418,18 @@ static int aic8800_wlan_recv(struct rt_wlan_device *wlan, void *buff, int len)
 static int aic8800_wlan_send(struct rt_wlan_device *wlan, void *buff, int len)
 {
     (void)wlan;
+#ifdef RT_WLAN_PROT_LWIP_PBUF_FORCE
+    struct pbuf *p = (struct pbuf *)buff;
+
+    (void)len;
+    if (p == RT_NULL)
+    {
+        return -RT_EINVAL;
+    }
+    return aicwf_tx_eth_data_process((uint8_t *)p->payload, (uint32_t)p->tot_len, (void *)p);
+#else
     return aicwf_tx_eth_data_process((uint8_t *)buff, (uint32_t)len, RT_NULL);
+#endif
 }
 
 /* ============================================================================

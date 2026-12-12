@@ -140,11 +140,15 @@ void aic_wifi_demo_test(void)
      * ready. One-stop enable: (1) 0x13 feedback channel master switch (2) lp_level master gate
      * (3) module filter (4) level threshold. Here all modules + >=INF are configured.
      * DC/DW family does not support FW log feedback (CFG_PRINT 0x13 channel), so skip it. */
+    /* Do not enable FW log redirection over SDIO by default in normal STA mode,
+     * as redirected firmware log frames consume SDIO bandwidth and RX buffers. */
+#ifdef AIC_ENABLE_FW_LOG_REDIR
     if (aic_chip_desc_chipid_get() != AIC_CHIP_ID_8800DC &&
             aic_chip_desc_chipid_get() != AIC_CHIP_ID_8800DW)
     {
-        aic_wifi_fw_log_enable(AIC_FW_MOD_DEFAULT, AIC_FW_SEV_INF);
+        aic_wifi_fw_log_enable(AIC_FW_MOD_DEFAULT, AIC_FW_SEV_ERR);
     }
+#endif
 #if defined(AIC_FEATURE_BT) && defined(AIC_FEATURE_NIMBLE)
     /* The BT patch has already been loaded by the driver initialization (host calls aicbt_init unconditionally);
      * start the NimBLE stack task here (provided by STACK/nimble). The symbol exists only if

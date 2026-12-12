@@ -32,12 +32,15 @@
     extern struct rt_wlan_device *aic8800_wlan_get_device(void);
     extern struct rt_wlan_device *aic8800_wlan_get_ap_device(void);
 #endif
+#ifdef BSP_USING_PSRAM
+    #include "mem_section.h"
+#endif
 
 /* host layer byte-order / inet utilities (aic_sock.c) */
 extern int aic_inet_aton(const char *cp, void *addr);
 
 #define NETIF_PKT_DHCP  0
-#define NETIF_PKT_PING  1
+#define NETIF_PKT_PING  0
 
 /* net_if buffer */
 #define NET_HEAD_OFFSET         (14)
@@ -266,7 +269,7 @@ void *aicwf_platform_net_buf_rx_alloc_copy(const uint8_t *eth_data, uint32_t len
         DBG_NETAL_ERR("%s alloc fail len:%u\n", __func__, len);
         return NULL;
     }
-    memcpy(p_buf->payload, eth_data, len);
+    pbuf_take(p_buf, eth_data, len);
     return (void *)p_buf;
 }
 
@@ -356,6 +359,32 @@ void aicwf_platform_nocopy_aggr_copy(void *pmsg, const uint8_t *src,
         dst += q->len;
     }
 }
+
+/**
+ * @brief Check whether a pbuf chain contains any volatile (PBUF_REF) segment
+ *
+ * Asynchronous TX drivers retain pbuf references after netif->linkoutput()
+ * returns. Volatile segments (e.g. PBUF_REF created by lwip_sendto() when
+ * LWIP_NETIF_TX_SINGLE_PBUF == 0) alias caller memory that may be modified
+ * or freed immediately after send() returns, so such chains must be copied.
+ */
+static bool aicwf_pbuf_has_volatile(const struct pbuf *p)
+{
+#if defined(PBUF_TYPE_FLAG_DATA_VOLATILE)
+    const struct pbuf *q;
+
+    for (q = p; q != NULL; q = q->next)
+    {
+        if ((q->type_internal & PBUF_TYPE_FLAG_DATA_VOLATILE) != 0)
+        {
+            return true;
+        }
+    }
+#else
+    (void)p;
+#endif
+    return false;
+}
 #endif /* NET_IF_UAP_NCPYBUF */
 
 #ifdef CONFIG_RX_NOCOPY
@@ -363,24 +392,48 @@ void aicwf_platform_nocopy_aggr_copy(void *pmsg, const uint8_t *src,
 /* host layer layer_common symbols (implemented in hal_co.c; platform layer does not include hal_co.h) */
 extern void aicwf_hal_buf_ref(void *node);
 extern void aicwf_hal_buf_unref(void *node);
+#ifdef BSP_USING_PSRAM
+extern uint32_t aicwf_rtos_sdio_rx_slab_free_cnt(void);
+#endif
 
 /* [PLATFORM] RX zero-copy: small pool of custom pbuf headers. Not written
  * into the SDIO shared buffer body (control area is read-only), allocated from
  * a dedicated static pool; pbuf_custom has no arg field, so a wrapper carries node. */
-#define AICWF_RX_ZCOPY_HDR_CNT  96   /* >= SDIO_RX_BUF_COUNT_DEFAULT, avoid running dry before the node pool */
+#define AICWF_RX_ZCOPY_HDR_CNT        128  /* covers 5x 32KB bursts without fallback-copy slowdown */
+#ifndef AICWF_RX_ZCOPY_MAX_NODES
+#define AICWF_RX_ZCOPY_MAX_NODES      10   /* pin at most 10/20 SDIO RX nodes; keep >=10 free for sdio_irq/retransmits */
+#endif
 
 struct aicwf_rx_zcopy_hdr
 {
     struct pbuf_custom pc;
     void *node;               /* SDIO RX node holding a reference */
     struct aicwf_rx_zcopy_hdr *next;  /* free list link */
+    uint8_t node_slot;        /* slot index in rx_zcopy_nodes[] */
 };
 
+struct aicwf_rx_zcopy_node_slot
+{
+    void *node;
+    uint16_t ref_cnt;
+};
+
+#ifdef BSP_USING_PSRAM
+L2_RET_BSS_SECT_BEGIN(aic_rx_zcopy_pool)
+static struct aicwf_rx_zcopy_hdr rx_zcopy_hdr_pool[AICWF_RX_ZCOPY_HDR_CNT] L2_RET_BSS_SECT(aic_rx_zcopy_pool);
+static struct aicwf_rx_zcopy_node_slot rx_zcopy_nodes[AICWF_RX_ZCOPY_MAX_NODES] L2_RET_BSS_SECT(aic_rx_zcopy_pool);
+L2_RET_BSS_SECT_END
+#else
 static struct aicwf_rx_zcopy_hdr rx_zcopy_hdr_pool[AICWF_RX_ZCOPY_HDR_CNT];
+static struct aicwf_rx_zcopy_node_slot rx_zcopy_nodes[AICWF_RX_ZCOPY_MAX_NODES];
+#endif
 static struct aicwf_rx_zcopy_hdr *rx_zcopy_free_list;
+static uint8_t rx_zcopy_node_used;
 static rtos_mutex rx_zcopy_mutex;
 static uint8_t rx_zcopy_inited;
-static uint32_t rx_zcopy_fallback_cnt;  /* fallback-to-copy count when the header pool runs dry */
+static uint32_t rx_zcopy_fallback_cnt;      /* fallback-to-copy count when the header pool runs dry */
+static uint32_t rx_zcopy_node_fallback_cnt; /* fallback-to-copy count when pinned SDIO node cap is reached */
+static uint32_t rx_zcopy_slab_fallback_cnt; /* fallback-to-copy count when SDIO RX DMA slabs are nearly full */
 
 static void aicwf_rx_zcopy_init(void)
 {
@@ -393,9 +446,12 @@ static void aicwf_rx_zcopy_init(void)
     rx_zcopy_free_list = NULL;
     for (i = AICWF_RX_ZCOPY_HDR_CNT - 1; i >= 0; i--)
     {
+        rx_zcopy_hdr_pool[i].node_slot = AICWF_RX_ZCOPY_MAX_NODES;
         rx_zcopy_hdr_pool[i].next = rx_zcopy_free_list;
         rx_zcopy_free_list = &rx_zcopy_hdr_pool[i];
     }
+    memset(rx_zcopy_nodes, 0, sizeof(rx_zcopy_nodes));
+    rx_zcopy_node_used = 0;
     aicwf_rtos_mutex_create(&rx_zcopy_mutex, "rx_zcopy.mutex");
     rx_zcopy_inited = 1;
 }
@@ -405,15 +461,27 @@ static void aicwf_rx_zcopy_init(void)
 static void aicwf_rx_zcopy_pbuf_free(struct pbuf *p)
 {
     struct aicwf_rx_zcopy_hdr *hdr = (struct aicwf_rx_zcopy_hdr *)p;
-
-    aicwf_hal_buf_unref(hdr->node);
+    void *node = hdr->node;
+    uint8_t slot = hdr->node_slot;
 
     aicwf_rtos_mutex_lock(rx_zcopy_mutex, -1);
+    if (slot < AICWF_RX_ZCOPY_MAX_NODES && rx_zcopy_nodes[slot].ref_cnt > 0)
+    {
+        rx_zcopy_nodes[slot].ref_cnt--;
+        if (rx_zcopy_nodes[slot].ref_cnt == 0)
+        {
+            rx_zcopy_nodes[slot].node = NULL;
+            rx_zcopy_node_used--;
+        }
+    }
     hdr->node = NULL;
+    hdr->node_slot = AICWF_RX_ZCOPY_MAX_NODES;
     hdr->pc.custom_free_function = NULL;
     hdr->next = rx_zcopy_free_list;
     rx_zcopy_free_list = hdr;
     aicwf_rtos_mutex_unlock(rx_zcopy_mutex);
+
+    aicwf_hal_buf_unref(node);
 }
 
 /**
@@ -428,6 +496,9 @@ void *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node)
 {
     struct aicwf_rx_zcopy_hdr *hdr;
     struct pbuf *p;
+    uint8_t slot;
+    uint8_t free_slot;
+    int i;
 
     if (!rx_zcopy_inited)
     {
@@ -439,10 +510,59 @@ void *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node)
     }
 
     aicwf_rtos_mutex_lock(rx_zcopy_mutex, -1);
+    slot = AICWF_RX_ZCOPY_MAX_NODES;
+    free_slot = AICWF_RX_ZCOPY_MAX_NODES;
+    for (i = 0; i < AICWF_RX_ZCOPY_MAX_NODES; i++)
+    {
+        if (rx_zcopy_nodes[i].node == node)
+        {
+            slot = (uint8_t)i;
+            break;
+        }
+        if (free_slot == AICWF_RX_ZCOPY_MAX_NODES && rx_zcopy_nodes[i].node == NULL)
+        {
+            free_slot = (uint8_t)i;
+        }
+    }
+
+    if (slot == AICWF_RX_ZCOPY_MAX_NODES)
+    {
+        /* New SDIO RX node: cap distinct pinned nodes so WAN out-of-order TCP
+         * queues or slow TLS consumers can never exhaust the SDIO RX pool. */
+        if (free_slot == AICWF_RX_ZCOPY_MAX_NODES)
+        {
+            rx_zcopy_node_fallback_cnt++;
+            aicwf_rtos_mutex_unlock(rx_zcopy_mutex);
+            return NULL;
+        }
+#ifdef BSP_USING_PSRAM
+        /* Keep at least one 36KB SDIO RX DMA slab free for the next incoming burst;
+         * when slabs are nearly full, copy into PSRAM PBUF_POOL so fhost_rx releases
+         * the slab immediately. */
+        if (aicwf_rtos_sdio_rx_slab_free_cnt() == 0U)
+        {
+            rx_zcopy_slab_fallback_cnt++;
+            aicwf_rtos_mutex_unlock(rx_zcopy_mutex);
+            return NULL;
+        }
+#endif
+    }
+
     hdr = rx_zcopy_free_list;
     if (hdr)
     {
         rx_zcopy_free_list = hdr->next;
+        if (slot == AICWF_RX_ZCOPY_MAX_NODES)
+        {
+            slot = free_slot;
+            rx_zcopy_nodes[slot].node = node;
+            rx_zcopy_nodes[slot].ref_cnt = 1;
+            rx_zcopy_node_used++;
+        }
+        else
+        {
+            rx_zcopy_nodes[slot].ref_cnt++;
+        }
     }
     aicwf_rtos_mutex_unlock(rx_zcopy_mutex);
 
@@ -458,15 +578,26 @@ void *aicwf_platform_rx_zero_copy(uint8_t *eth_data, uint32_t len, void *node)
     }
 
     hdr->node = node;
+    hdr->node_slot = slot;
     hdr->pc.custom_free_function = aicwf_rx_zcopy_pbuf_free;
     /* PBUF_RAW: no protocol header offset, payload points at the Ethernet header; len must fit u16 */
     p = pbuf_alloced_custom(PBUF_RAW, (u16_t)len, PBUF_RAM, &hdr->pc,
                             eth_data, (u16_t)len);
     if (p == NULL)
     {
-        /* bad parameters (only when length>payload_mem_len): return the header and fall back */
+        /* bad parameters (only when length>payload_mem_len): return header & node ref and fall back */
         aicwf_rtos_mutex_lock(rx_zcopy_mutex, -1);
+        if (rx_zcopy_nodes[slot].ref_cnt > 0)
+        {
+            rx_zcopy_nodes[slot].ref_cnt--;
+            if (rx_zcopy_nodes[slot].ref_cnt == 0)
+            {
+                rx_zcopy_nodes[slot].node = NULL;
+                rx_zcopy_node_used--;
+            }
+        }
         hdr->node = NULL;
+        hdr->node_slot = AICWF_RX_ZCOPY_MAX_NODES;
         hdr->pc.custom_free_function = NULL;
         hdr->next = rx_zcopy_free_list;
         rx_zcopy_free_list = hdr;
@@ -513,8 +644,12 @@ void aicwf_rx_zcopy_deinit(void)
 
     aicwf_rtos_mutex_delete(rx_zcopy_mutex);
     rx_zcopy_free_list = NULL;
+    memset(rx_zcopy_nodes, 0, sizeof(rx_zcopy_nodes));
+    rx_zcopy_node_used = 0;
     rx_zcopy_inited = 0;
     rx_zcopy_fallback_cnt = 0;
+    rx_zcopy_node_fallback_cnt = 0;
+    rx_zcopy_slab_fallback_cnt = 0;
 }
 #else /* !LWIP_SUPPORT_CUSTOM_PBUF: platform lwip lacks custom pbuf, always fall back to copy */
 /* [PLATFORM] RX zero-copy hook fallback: platform lwip does not enable
@@ -1459,20 +1594,44 @@ int aicwf_rx_eth_data_process(uint8_t *pdata, uint16_t len, net_if_t netif,
 {
 #ifdef AIC8800_USE_RT_WLAN
     /* M2: RX is bridged to the rt_wlan framework (the framework owns the netif,
-     * the driver only delivers raw frames). STA and AP are two independent
+     * the driver only delivers frames). STA and AP are two independent
      * rt_wlan devices; pick the target by the vif owning the netif. */
     struct rt_wlan_device *wlan = aic8800_wlan_get_device();
     int ap_vif = aic_wifi_get_ap_vif_idx();
 
-    (void)lwip_msg;
     (void)is_reord;
     if (ap_vif >= 0 && netif != NULL &&
             netif == net_if_find_from_wifi_idx((unsigned int)ap_vif))
     {
         wlan = aic8800_wlan_get_ap_device();
     }
+#ifdef RT_WLAN_PROT_LWIP_PBUF_FORCE
+    {
+        void *p = lwip_msg;
+
+        if (p == NULL)
+        {
+            p = aicwf_platform_net_buf_rx_alloc_copy(pdata, len);
+            if (p == NULL)
+            {
+                return -1;
+            }
+        }
+        if (rt_wlan_dev_report_data(wlan, p, (int)len) != RT_EOK)
+        {
+            aicwf_platform_net_buf_rx_free(p);
+            return -1;
+        }
+        return 0;
+    }
+#else
     rt_wlan_dev_report_data(wlan, pdata, (int)len);
+    if (lwip_msg != NULL)
+    {
+        aicwf_platform_net_buf_rx_free(lwip_msg);
+    }
     return 0;
+#endif
 #else
 #ifdef CONFIG_RX_NOCOPY
     /* reorder pass-through / zero-copy: lwip_msg is already built (payload points
@@ -1579,11 +1738,13 @@ int aicwf_tx_eth_data_no_tcpack_process(UINT8 *data, UINT32 len, void *msg)
 #endif
 #if defined(CONFIG_SDIO_ADMA) || defined(CONFIG_USB_SUPPORT)
         bool nocopy_ok = pbuf_own_buf
+                         && !aicwf_pbuf_has_volatile(p_ref)
                          && (((uint8_t *)data - reserved_len)
                              >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
                          && (p_ref->next == NULL);
 #else
         bool nocopy_ok = pbuf_own_buf
+                         && !aicwf_pbuf_has_volatile(p_ref)
                          && (((uint8_t *)data - reserved_len)
                              >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
                          && ((p_ref->next == NULL) || (p_ref->len >= NET_HEAD_OFFSET));
@@ -1822,10 +1983,19 @@ int aicwf_tx_eth_data_process_if(net_if_t net_if, uint8_t *data, uint32_t len, v
 #else
             bool pbuf_own_buf = true; /* lwip 1.x has no type flags, keep the old behavior */
 #endif
+#if defined(CONFIG_SDIO_ADMA) || defined(CONFIG_USB_SUPPORT)
             nocopy_ok = pbuf_own_buf
+                        && !aicwf_pbuf_has_volatile(p_ref)
                         && (((uint8_t *)data - reserved_len)
                             >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
                         && (p_ref->next == NULL);
+#else
+            nocopy_ok = pbuf_own_buf
+                        && !aicwf_pbuf_has_volatile(p_ref)
+                        && (((uint8_t *)data - reserved_len)
+                            >= ((uint8_t *)p_ref + sizeof(struct pbuf)))
+                        && ((p_ref->next == NULL) || (p_ref->len >= NET_HEAD_OFFSET));
+#endif
             if (nocopy_ok)
             {
                 pbuf_ref(p_ref);

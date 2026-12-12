@@ -14,6 +14,10 @@
 //   Baseline targets TI mmcsd_core; the SiFli SDK uses RT-Thread SDIO (drivers/sdio.h).
 // ==========================================================================
 #include <rtthread.h>
+#include <string.h>
+#ifdef BSP_USING_PSRAM
+#include "board.h"               /* PSRAM_BASE for L1 SRAM DMA staging check */
+#endif
 #include <drivers/sdio.h>        /* rt_sdio_function/rt_sdio_driver + sdio_io_readb/writeb/sdio_register_driver/sdio_enable_func/sdio_attach_irq */
 #include <drivers/mmcsd_core.h>  /* MMC/SD core */
 #include <drivers/mmcsd_card.h>  /* rt_mmcsd_card + SDIO_MAX_FUNCTIONS */
@@ -124,25 +128,94 @@ uint16_t g_runtime_vid = 0;
 uint16_t g_runtime_pid = 0;
 
 /* [PLATFORM][RAM] SDIO buffer pool budget (interface in sdio_api.h)
- *   RX:      2048B per packet, library default 64 => 128KB; set to 40 => 80KB
- *            (aligned with the aic8800d40 driver default; 24MHz 4-bit SDIO has ample throughput margin)
- *   TX aggregation: 1548B per packet, library default 28 => 42KB; set to 16 => 24KB
- * The two pools together drop from 170KB to 105KB, relieving exhaustion of the 251KB system
- * heap on the 57-lcd board (observed as [rtos]malloc fail -> start sta fail -7 during
- * wpa ADD_NETWORK).
+ *   Default (SRAM): RX = 20 * 2048 B (40 KB), TX aggr = 22 * 1548 B (34 KB).
+ *   Optional external pool hook: platforms with a PSRAM heap may override the
+ *   weak aicwf_sdio_pool_alloc/free hooks to place RX (32 * 2048 B = 64 KB) and
+ *   TX aggregation (22 * 1548 B = 34 KB, max 512B-aligned burst 34304 B <=
+ *   36864 B L1 burst staging buffer) in dynamic PSRAM, saving ~76 KB of HPSYS
+ *   L1 SRAM while holding 0 B when Wi-Fi is closed.
  * Must be applied before aicwf_sdio_host_init(); aic_wifi_open() in the library first does
  * memset(sdio_dev, 0, 152), and this getter is the only platform callback between that
  * memset and host_init, so it is applied here. */
-#define AIC_SDIO_RX_BUF_CNT     40
-#define AIC_SDIO_TX_AGGR_CNT    16
+#ifndef AIC_SDIO_RX_BUF_CNT
+#define AIC_SDIO_RX_BUF_CNT         20
+#endif
+#ifndef AIC_SDIO_TX_AGGR_CNT
+#define AIC_SDIO_TX_AGGR_CNT        22
+#endif
+#ifndef AIC_SDIO_EXT_RX_BUF_CNT
+#define AIC_SDIO_EXT_RX_BUF_CNT     32
+#endif
+#ifndef AIC_SDIO_EXT_TX_AGGR_CNT
+#define AIC_SDIO_EXT_TX_AGGR_CNT    22
+#endif
+#define AIC_SDIO_EXT_RX_POOL_BYTES  (AIC_SDIO_EXT_RX_BUF_CNT * 2048U + 64U)
+#define AIC_SDIO_EXT_TX_AGGR_BYTES  (((AIC_SDIO_EXT_TX_AGGR_CNT * 1548U + 64U) + 63U) & ~63U)
+
+#ifdef CONFIG_SDIO_SUPPORT
+static uint8_t *s_sdio_ext_rx_pool = NULL;
+static uint8_t *s_sdio_ext_tx_pool = NULL;
+
+RT_WEAK void *aicwf_sdio_pool_alloc(size_t size)
+{
+    (void)size;
+    return NULL;
+}
+
+RT_WEAK void aicwf_sdio_pool_free(void *ptr)
+{
+    (void)ptr;
+}
+
+void aicwf_sdio_data_pools_free(void)
+{
+    if (s_sdio_ext_rx_pool != NULL)
+    {
+        aicwf_sdio_pool_free(s_sdio_ext_rx_pool);
+        s_sdio_ext_rx_pool = NULL;
+    }
+    if (s_sdio_ext_tx_pool != NULL)
+    {
+        aicwf_sdio_pool_free(s_sdio_ext_tx_pool);
+        s_sdio_ext_tx_pool = NULL;
+    }
+}
+#endif /* CONFIG_SDIO_SUPPORT */
 
 uint16_t aicwf_get_runtime_chipid(void)
 {
 #ifdef CONFIG_SDIO_SUPPORT
     extern struct aic_sdio_dev sdio_dev;   /* defined in the CONFIG_SDIO_SUPPORT section of this file */
 
-    aic_sdio_rx_buf_config(&sdio_dev, AIC_SDIO_RX_BUF_CNT);
-    aic_sdio_tx_aggr_config(&sdio_dev, AIC_SDIO_TX_AGGR_CNT);
+    if (s_sdio_ext_rx_pool == NULL)
+    {
+        s_sdio_ext_rx_pool = (uint8_t *)aicwf_sdio_pool_alloc(AIC_SDIO_EXT_RX_POOL_BYTES);
+    }
+    if (s_sdio_ext_rx_pool != NULL)
+    {
+        aic_sdio_rx_buf_config(&sdio_dev, AIC_SDIO_EXT_RX_BUF_CNT);
+        sdio_dev.rx_buf_pool_mem = s_sdio_ext_rx_pool;
+        sdio_dev.rx_buf_pool_size = AIC_SDIO_EXT_RX_POOL_BYTES;
+    }
+    else
+    {
+        aic_sdio_rx_buf_config(&sdio_dev, AIC_SDIO_RX_BUF_CNT);
+    }
+
+    if (s_sdio_ext_tx_pool == NULL)
+    {
+        s_sdio_ext_tx_pool = (uint8_t *)aicwf_sdio_pool_alloc(AIC_SDIO_EXT_TX_AGGR_BYTES);
+    }
+    if (s_sdio_ext_tx_pool != NULL)
+    {
+        aic_sdio_tx_aggr_config(&sdio_dev, AIC_SDIO_EXT_TX_AGGR_CNT);
+        sdio_dev.tx_aggr_buf_mem = s_sdio_ext_tx_pool;
+        sdio_dev.tx_aggr_buf_size = AIC_SDIO_EXT_TX_AGGR_BYTES;
+    }
+    else
+    {
+        aic_sdio_tx_aggr_config(&sdio_dev, AIC_SDIO_TX_AGGR_CNT);
+    }
 #endif
     return g_runtime_chipid;
 }
@@ -183,6 +256,91 @@ struct sdio_func *sdio_function_local[SDIOM_MAX_FUNCS];
 
 /* Platform ADMA Variables Import */
 static void (*host_sdio_irq_cb)(void);
+
+#ifdef BSP_USING_PSRAM
+/* Two-tier on-demand 32B-aligned HPSYS L1 SRAM DMA staging buffers for
+ * 48 MHz SDIO DMA to/from PSRAM (serialized by host->bus_lock):
+ *   - Small tier (4 KB): handles beacons, control frames, single-MTU packets
+ *     and idle/Portal traffic without pinning 36 KB in L1 SRAM.
+ *   - Burst tier (36 KB = 72 * 512 B): allocated lazily when an aggregated
+ *     SDIO burst > 4 KB arrives (covers max 72-block RX and 22-pkt TX) and
+ *     auto-released after 3 s without > 4 KB bursts, keeping ample L1 SRAM
+ *     headroom for concurrent foreground apps (e.g. reader/ACPU).
+ * Both tiers hold 0 B when Wi-Fi is closed. */
+#ifndef AIC_SDIO_SRAM_DMA_SMALL_SIZE
+#define AIC_SDIO_SRAM_DMA_SMALL_SIZE    (4096U)
+#endif
+#ifndef AIC_SDIO_SRAM_DMA_BURST_SIZE
+#define AIC_SDIO_SRAM_DMA_BURST_SIZE    (36864U)
+#endif
+#define AIC_SDIO_SRAM_DMA_BUF_SIZE      AIC_SDIO_SRAM_DMA_BURST_SIZE
+#ifndef AIC_SDIO_SRAM_BURST_IDLE_MS
+#define AIC_SDIO_SRAM_BURST_IDLE_MS     (3000U)
+#endif
+static uint8_t *s_sdio_sram_small_buf = NULL;
+static uint8_t *s_sdio_sram_burst_buf = NULL;
+static rt_tick_t s_sdio_sram_burst_tick = 0;
+
+static inline bool aicwf_sdio_addr_in_psram(const void *ptr)
+{
+    return ((uintptr_t)ptr >= (uintptr_t)PSRAM_BASE);
+}
+
+/* Caller MUST hold mmcsd_host_lock(func->card->host). */
+static uint8_t *aicwf_sdio_sram_dma_buf_get(size_t count)
+{
+    rt_tick_t now = rt_tick_get();
+
+    if (count <= AIC_SDIO_SRAM_DMA_SMALL_SIZE)
+    {
+        if (s_sdio_sram_burst_buf != NULL)
+        {
+            if ((rt_tick_t)(now - s_sdio_sram_burst_tick) >=
+                rt_tick_from_millisecond(AIC_SDIO_SRAM_BURST_IDLE_MS))
+            {
+                rt_free_align(s_sdio_sram_burst_buf);
+                s_sdio_sram_burst_buf = NULL;
+            }
+            else
+            {
+                return s_sdio_sram_burst_buf;
+            }
+        }
+        if (s_sdio_sram_small_buf == NULL)
+        {
+            s_sdio_sram_small_buf = (uint8_t *)rt_malloc_align(AIC_SDIO_SRAM_DMA_SMALL_SIZE, 32);
+        }
+        return s_sdio_sram_small_buf;
+    }
+
+    if (count <= AIC_SDIO_SRAM_DMA_BURST_SIZE)
+    {
+        s_sdio_sram_burst_tick = now;
+        if (s_sdio_sram_burst_buf == NULL)
+        {
+            s_sdio_sram_burst_buf = (uint8_t *)rt_malloc_align(AIC_SDIO_SRAM_DMA_BURST_SIZE, 32);
+        }
+        return s_sdio_sram_burst_buf;
+    }
+
+    return NULL;
+}
+
+/* Caller MUST hold mmcsd_host_lock(func->card->host). */
+static void aicwf_sdio_sram_dma_buf_free(void)
+{
+    if (s_sdio_sram_burst_buf != NULL)
+    {
+        rt_free_align(s_sdio_sram_burst_buf);
+        s_sdio_sram_burst_buf = NULL;
+    }
+    if (s_sdio_sram_small_buf != NULL)
+    {
+        rt_free_align(s_sdio_sram_small_buf);
+        s_sdio_sram_small_buf = NULL;
+    }
+}
+#endif /* BSP_USING_PSRAM */
 
 
 //-------------------------------------------------------------------
@@ -311,6 +469,14 @@ static rt_int32_t __aicwf_aic_drv_init(struct mmcsd_card *card)
 static rt_int32_t __aicwf_aic_dev_remove(struct mmcsd_card *card)
 {
     DBG_SDIO_INF("====>__aicwf_aic_dev_remove()\n");
+#ifdef BSP_USING_PSRAM
+    if (card != NULL && card->host != NULL)
+    {
+        mmcsd_host_lock(card->host);
+        aicwf_sdio_sram_dma_buf_free();
+        mmcsd_host_unlock(card->host);
+    }
+#endif
     return 0;
 }
 
@@ -500,19 +666,34 @@ static inline int aic_sdio_detach_irq(struct sdio_func *func)
  */
 void aicwf_sdio_claim_host(uint32_t func_num)
 {
-    (void)func_num;
-    //aic sdio wr use onwer thread lock .
-    //mmcsd_host_lock(func->card->host);
+    struct sdio_func *func = NULL;
+
+    if (func_num < SDIOM_MAX_FUNCS)
+    {
+        func = sdio_function_local[func_num];
+    }
+    if ((func != NULL) && (func->card != NULL) && (func->card->host != NULL))
+    {
+        mmcsd_host_lock(func->card->host);
+    }
 }
 
 /**
  * @brief Unlock the SDIO host (bus mutex)
- * @param func_num SDIO function number (currently unused)
+ * @param func_num SDIO function number
  */
 void aicwf_sdio_release_host(uint32_t func_num)
 {
-    (void)func_num;
-    //mmcsd_host_unlock(func->card->host);
+    struct sdio_func *func = NULL;
+
+    if (func_num < SDIOM_MAX_FUNCS)
+    {
+        func = sdio_function_local[func_num];
+    }
+    if ((func != NULL) && (func->card != NULL) && (func->card->host != NULL))
+    {
+        mmcsd_host_unlock(func->card->host);
+    }
 }
 
 /**
@@ -561,9 +742,33 @@ int aicwf_sdio_readsb(uint32_t func_num, void *dst, unsigned int addr, int count
 #error "CONFIG_SDIO_ADMA: implement aicwf_sdio_readsb() ADMA branch for this platform (see port/inc/sdio_port.h ADMA contract)"
 #endif
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
-    ret = aic_sdio_io_rw_extended_block(func, 0, addr, 0, (uint8_t *)dst, count);
-    aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
+    /* Use the RT-Thread SDIO host bus lock directly (same lock held by sdio_irq_thread)
+     * to avoid AB-BA lock-order deadlock between sdio_dev.bus_txrx and host->bus_lock. */
+    mmcsd_host_lock(func->card->host);
+#ifdef BSP_USING_PSRAM
+    if (count > 0 && (uint32_t)count <= AIC_SDIO_SRAM_DMA_BUF_SIZE &&
+        aicwf_sdio_addr_in_psram(dst))
+    {
+        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_get((size_t)count);
+        if (sram_buf != NULL)
+        {
+            ret = aic_sdio_io_rw_extended_block(func, 0, addr, 0, sram_buf, count);
+            if (ret == 0)
+            {
+                memcpy(dst, sram_buf, (size_t)count);
+            }
+        }
+        else
+        {
+            ret = aic_sdio_io_rw_extended_block(func, 0, addr, 0, (uint8_t *)dst, count);
+        }
+    }
+    else
+#endif
+    {
+        ret = aic_sdio_io_rw_extended_block(func, 0, addr, 0, (uint8_t *)dst, count);
+    }
+    mmcsd_host_unlock(func->card->host);
 
     if (ret)
     {
@@ -596,9 +801,28 @@ int aicwf_sdio_writesb(uint32_t func_num, unsigned int addr, void *src, int coun
 #error "CONFIG_SDIO_ADMA: implement aicwf_sdio_writesb() ADMA branch for this platform (see port/inc/sdio_port.h ADMA contract)"
 #endif
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
-    ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, (uint8_t *)src, count);
-    aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
+    mmcsd_host_lock(func->card->host);
+#ifdef BSP_USING_PSRAM
+    if (count > 0 && (uint32_t)count <= AIC_SDIO_SRAM_DMA_BUF_SIZE &&
+        aicwf_sdio_addr_in_psram(src))
+    {
+        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_get((size_t)count);
+        if (sram_buf != NULL)
+        {
+            memcpy(sram_buf, src, (size_t)count);
+            ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, sram_buf, count);
+        }
+        else
+        {
+            ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, (uint8_t *)src, count);
+        }
+    }
+    else
+#endif
+    {
+        ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, (uint8_t *)src, count);
+    }
+    mmcsd_host_unlock(func->card->host);
 
     if (ret)
     {
@@ -625,9 +849,28 @@ int aicwf_sdio_writesb_msg(uint32_t func_num, unsigned int addr, void *src, int 
     struct sdio_func *func = sdio_function_local[func_num];
     SDIO_PRE_OP();
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
-    ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, (uint8_t *)src, count);
-    aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
+    mmcsd_host_lock(func->card->host);
+#ifdef BSP_USING_PSRAM
+    if (count > 0 && (uint32_t)count <= AIC_SDIO_SRAM_DMA_BUF_SIZE &&
+        aicwf_sdio_addr_in_psram(src))
+    {
+        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_get((size_t)count);
+        if (sram_buf != NULL)
+        {
+            memcpy(sram_buf, src, (size_t)count);
+            ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, sram_buf, count);
+        }
+        else
+        {
+            ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, (uint8_t *)src, count);
+        }
+    }
+    else
+#endif
+    {
+        ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, (uint8_t *)src, count);
+    }
+    mmcsd_host_unlock(func->card->host);
 
     if (ret)
     {
@@ -687,9 +930,9 @@ static uint8_t __aicwf_sdio_f0_readb(unsigned int addr, int *err_ret)
 
     SDIO_PRE_OPVR(err_ret);
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
+    mmcsd_host_lock(func->card->host);
     b = aic_sdio_io_readb(func, addr, &ret);
-    aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
+    mmcsd_host_unlock(func->card->host);
 
     if (err_ret)
         *err_ret = ret;
@@ -724,9 +967,9 @@ static void aicwf_sdio_f0_writeb(unsigned char b, unsigned int addr,
 
     SDIO_PRE_OPV(err_ret);
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
+    mmcsd_host_lock(func->card->host);
     ret = aic_sdio_io_writeb(func, addr, b);
-    aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
+    mmcsd_host_unlock(func->card->host);
 
     if (err_ret)
         *err_ret = ret;
@@ -791,9 +1034,9 @@ bool aicwf_sdio_readb_cmd52_by_num(uint32_t func_num, uint32_t addr, uint8_t *da
     struct sdio_func *func = sdio_function_local[func_num];
     SDIO_PRE_OP_B();
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
+    mmcsd_host_lock(func->card->host);
     b = aic_sdio_io_readb(func, addr, &err);
-    aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
+    mmcsd_host_unlock(func->card->host);
 
     SDIO_WR_FAIL(err);
     if (err)
@@ -821,9 +1064,9 @@ bool aicwf_sdio_writeb_cmd52_by_num(uint32_t func_num, uint32_t addr, uint8_t da
     struct sdio_func *func = sdio_function_local[func_num];
     SDIO_PRE_OP_B();
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
+    mmcsd_host_lock(func->card->host);
     err = aic_sdio_io_writeb(func, addr, data);
-    aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
+    mmcsd_host_unlock(func->card->host);
 
     SDIO_WR_FAIL(err);
     if (err)
@@ -1010,9 +1253,11 @@ bool aicwf_sdio_host_enable_isr(bool enable)
 
     if (!enable)
     {
-        aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
         aicwf_sdio_claim_host(FUNC_1);
         aicwf_sdio_release_irq(sdio_function_local[FUNC_1]);
+#ifdef BSP_USING_PSRAM
+        aicwf_sdio_sram_dma_buf_free();
+#endif
         aicwf_sdio_release_host(FUNC_1);
 
 #if (defined(CONFIG_AIC8800DC) || defined(CONFIG_AIC8800DW))
@@ -1020,7 +1265,6 @@ bool aicwf_sdio_host_enable_isr(bool enable)
         aicwf_sdio_release_irq(sdio_function_local[FUNC_2]);
         aicwf_sdio_release_host(FUNC_2);
 #endif
-        aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
     }
     return true;
 }
@@ -1068,7 +1312,6 @@ int aicwf_sdio_interrupt_init(void)
 {
     aicwf_sdio_set_irq_handler(aicwf_sdio_irq_hdl);
 
-    aicwf_rtos_mutex_lock(sdio_dev.bus_txrx, -1);
     if (aicwifi_sdio_rxdata_mode)
     {
         /* Polling mode: do not register the SDIO interrupt (do not write CCCR INT_EN), otherwise the card
@@ -1087,7 +1330,6 @@ int aicwf_sdio_interrupt_init(void)
     aicwf_sdio_claim_irq(sdio_function_local[FUNC_2], aicwf_host_sdio_interrupt);
     aicwf_sdio_release_host(FUNC_2);
 #endif
-    aicwf_rtos_mutex_unlock(sdio_dev.bus_txrx);
 
     msgcfm_poll_en = 0;
     return 0;

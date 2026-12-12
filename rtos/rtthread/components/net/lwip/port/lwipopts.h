@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/time.h>
 #include <sys/errno.h>
 #define LWIP_ERRNO_INCLUDE "sys/errno.h"
@@ -277,7 +278,7 @@
 #define LWIP_DBG_TYPES_ON           (LWIP_DBG_ON|LWIP_DBG_TRACE|LWIP_DBG_STATE|LWIP_DBG_FRESH|LWIP_DBG_HALT)
 
 /* ---------- Memory options ---------- */
-#define MEMCPY(dst,src,len)             rt_memcpy(dst,src,len)
+#define MEMCPY(dst,src,len)             memcpy(dst,src,len)
 #define SMEMCPY(dst,src,len)            MEMCPY(dst,src,len)
 
 #ifdef RT_LWIP_MEM_ALIGNMENT
@@ -286,20 +287,36 @@
     #define MEM_ALIGNMENT               4
 #endif
 
-#define MEMP_OVERFLOW_CHECK         1
+#if defined(RT_LWIP_MEM_IN_PSRAM) && defined(BSP_USING_PSRAM)
+    #include <rtdef.h>
+    #define LWIP_DECLARE_MEMORY_ALIGNED(variable_name, size) \
+        ALIGN(MEM_ALIGNMENT) u8_t variable_name[LWIP_MEM_ALIGN_BUFFER(size)] SECTION(".bss.l2_cache_ret_bss_" #variable_name)
+#endif
+
+#ifdef LWIP_DEBUG
+    #define MEMP_OVERFLOW_CHECK         1
+#else
+    #define MEMP_OVERFLOW_CHECK         0
+#endif
 #define LWIP_ALLOW_MEM_FREE_FROM_OTHER_CONTEXT 1
 
 //#define MEM_LIBC_MALLOC             1
 //#define MEM_USE_POOLS               1
 //#define MEMP_USE_CUSTOM_POOLS       1
-//#define MEM_SIZE                    (1024*64)
+#ifdef RT_LWIP_MEM_SIZE
+    #define MEM_SIZE                    RT_LWIP_MEM_SIZE
+#endif
 
 #define MEMP_MEM_MALLOC             0
 
 /* MEMP_NUM_PBUF: the number of memp struct pbufs. If the application
    sends a lot of data out of ROM (or other static memory), this
    should be set high. */
-#define MEMP_NUM_PBUF               32 //16
+#ifdef RT_LWIP_MEMP_NUM_PBUF
+    #define MEMP_NUM_PBUF               RT_LWIP_MEMP_NUM_PBUF
+#else
+    #define MEMP_NUM_PBUF               32 //16
+#endif
 
 /* the number of struct netconns */
 #ifdef RT_MEMP_NUM_NETCONN
@@ -333,7 +350,11 @@
  * setting in the lwip opts.h
  */
 /* MEMP_NUM_NETBUF: the number of struct netbufs. */
-// #define MEMP_NUM_NETBUF             2
+#ifdef RT_LWIP_MEMP_NUM_NETBUF
+    #define MEMP_NUM_NETBUF             RT_LWIP_MEMP_NUM_NETBUF
+#elif defined(AIC_WLAN_AIC8800D40L) || defined(AIC_WLAN_AIC8800D40N)
+    #define MEMP_NUM_NETBUF             32
+#endif
 /* MEMP_NUM_NETCONN: the number of struct netconns. */
 // #define MEMP_NUM_NETCONN            4
 
@@ -361,6 +382,23 @@
 /* PBUF_LINK_HLEN: the number of bytes that should be allocated for a
    link level header. */
 #define PBUF_LINK_HLEN              16
+
+#if defined(RT_LWIP_PBUF_LINK_ENCAPSULATION_HLEN) && (RT_LWIP_PBUF_LINK_ENCAPSULATION_HLEN > 0)
+    #define PBUF_LINK_ENCAPSULATION_HLEN    RT_LWIP_PBUF_LINK_ENCAPSULATION_HLEN
+#endif
+
+#ifdef RT_LWIP_NETIF_TX_SINGLE_PBUF
+    #define LWIP_NETIF_TX_SINGLE_PBUF       1
+#endif
+
+#ifdef RT_LWIP_SUPPORT_CUSTOM_PBUF
+    #define LWIP_SUPPORT_CUSTOM_PBUF        1
+#endif
+
+#ifdef RT_LWIP_TCPIP_CORE_LOCKING_INPUT
+    #define LWIP_TCPIP_CORE_LOCKING         1
+    #define LWIP_TCPIP_CORE_LOCKING_INPUT   1
+#endif
 
 #ifdef RT_LWIP_ETH_PAD_SIZE
     #define ETH_PAD_SIZE                RT_LWIP_ETH_PAD_SIZE
@@ -402,7 +440,11 @@
 /* TCP writable space (bytes). This must be less than or equal
    to TCP_SND_BUF. It is the amount of space which must be
    available in the tcp snd_buf for select to return writable */
-#define TCP_SNDLOWAT                (TCP_SND_BUF/2)
+#if (TCP_SND_BUF >= (8 * TCP_MSS))
+    #define TCP_SNDLOWAT                (TCP_SND_BUF/4)
+#else
+    #define TCP_SNDLOWAT                (TCP_SND_BUF/2)
+#endif
 #define TCP_SNDQUEUELOWAT           TCP_SND_QUEUELEN/2
 
 /* TCP receive window. */
@@ -411,6 +453,27 @@
 #else
     #define TCP_WND                     (TCP_MSS * 2)
 #endif
+
+#ifdef RT_LWIP_TCP_WND_SCALE
+    #define LWIP_WND_SCALE              1
+    #if (TCP_WND > 524280)
+        #define TCP_RCV_SCALE           4
+    #elif (TCP_WND > 262140)
+        #define TCP_RCV_SCALE           3
+    #elif (TCP_WND > 131070)
+        #define TCP_RCV_SCALE           2
+    #elif (TCP_WND > 65535)
+        #define TCP_RCV_SCALE           1
+    #else
+        #define TCP_RCV_SCALE           0
+    #endif
+#endif
+
+#if (TCP_WND >= (16 * TCP_MSS))
+    #define TCP_WND_UPDATE_THRESHOLD    LWIP_MIN((TCP_WND / 4), (TCP_MSS * 8))
+#endif
+
+#define LWIP_TCP_SACK_OUT               1
 
 /* Maximum number of retransmissions of data segments. */
 #define TCP_MAXRTX                  12
@@ -429,7 +492,11 @@
     #define TCPIP_THREAD_STACKSIZE      4096
 #endif
 #define TCPIP_THREAD_NAME           "tcpip"
-#define DEFAULT_TCP_RECVMBOX_SIZE   32
+#ifdef RT_LWIP_TCP_RECVMBOX_SIZE
+    #define DEFAULT_TCP_RECVMBOX_SIZE   RT_LWIP_TCP_RECVMBOX_SIZE
+#else
+    #define DEFAULT_TCP_RECVMBOX_SIZE   32
+#endif
 
 /* ---------- ARP options ---------- */
 #define LWIP_ARP                    1
@@ -437,6 +504,8 @@
 #define ARP_QUEUEING                1
 
 /* ---------- Checksum options ---------- */
+#define LWIP_CHKSUM_ALGORITHM           3
+#define LWIP_CHECKSUM_ON_COPY           1
 #ifdef RT_LWIP_USING_HW_CHECKSUM
     #define CHECKSUM_GEN_IP                 0
     #define CHECKSUM_GEN_UDP                0
@@ -503,7 +572,9 @@
 
 #define LWIP_UDPLITE                0
 #define UDP_TTL                     255
-#ifdef AIC_WLAN_AIC8800D40L
+#ifdef RT_LWIP_UDP_RECVMBOX_SIZE
+    #define DEFAULT_UDP_RECVMBOX_SIZE   RT_LWIP_UDP_RECVMBOX_SIZE
+#elif defined(AIC_WLAN_AIC8800D40L) || defined(AIC_WLAN_AIC8800D40N)
     #define DEFAULT_UDP_RECVMBOX_SIZE   32
 #else
     #define DEFAULT_UDP_RECVMBOX_SIZE   1
@@ -516,7 +587,7 @@
     #define LWIP_RAW                    0
 #endif
 
-#ifdef AIC_WLAN_AIC8800D40L
+#if defined(AIC_WLAN_AIC8800D40L) || defined(AIC_WLAN_AIC8800D40N)
     #define DEFAULT_RAW_RECVMBOX_SIZE   32
     #define DEFAULT_ACCEPTMBOX_SIZE     32
 #else
@@ -667,7 +738,11 @@
  * If LWIP_SO_RCVBUF is used, this is the default value for recv_bufsize.
  */
 #ifndef RECV_BUFSIZE_DEFAULT
-    #define RECV_BUFSIZE_DEFAULT            8192
+    #ifdef RT_LWIP_RECV_BUFSIZE_DEFAULT
+        #define RECV_BUFSIZE_DEFAULT        RT_LWIP_RECV_BUFSIZE_DEFAULT
+    #else
+        #define RECV_BUFSIZE_DEFAULT        8192
+    #endif
 #endif
 
 /**

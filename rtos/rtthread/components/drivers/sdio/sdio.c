@@ -1016,6 +1016,23 @@ err:
     return err;
 }
 
+static void sdio_single_irq_set(struct rt_mmcsd_card *card)
+{
+    struct rt_mmcsd_host *host = card->host;
+    struct rt_sdio_function *single = RT_NULL;
+    rt_uint32_t i, count = 0;
+
+    for (i = 1; i <= card->sdio_function_num; i++)
+    {
+        if (card->sdio_function[i] && card->sdio_function[i]->irq_handler)
+        {
+            single = card->sdio_function[i];
+            count++;
+        }
+    }
+    host->sdio_single_irq = (count == 1) ? single : RT_NULL;
+}
+
 static void sdio_irq_thread(void *param)
 {
     rt_int32_t i, ret;
@@ -1031,6 +1048,13 @@ static void sdio_irq_thread(void *param)
         if (rt_sem_take(host->sdio_irq_sem, RT_WAITING_FOREVER) == RT_EOK)
         {
             mmcsd_host_lock(host);
+            if (host->sdio_single_irq != RT_NULL && host->sdio_single_irq->irq_handler != RT_NULL)
+            {
+                /* Fast path: only a single SDIO function has an IRQ handler,
+                 * skip redundant CMD52 read of CCCR INT_PEND. */
+                host->sdio_single_irq->irq_handler(host->sdio_single_irq);
+                goto out;
+            }
             pending = sdio_io_readb(host->card->sdio_function[0],
                                     SDIO_REG_CCCR_INT_PEND, &ret);
             if (ret)
@@ -1063,9 +1087,12 @@ static void sdio_irq_thread(void *param)
             }
 
 out:
-            mmcsd_host_unlock(host);
+            /* Re-enable SDIO IRQ while still holding host->bus_lock so a
+             * higher-priority TX thread cannot start a CMD53 transfer and race
+             * on SDMMC IER/CEATA registers before enable_sdio_irq() runs. */
             if (host->flags & MMCSD_SUP_SDIO_IRQ)
                 host->ops->enable_sdio_irq(host, 1);
+            mmcsd_host_unlock(host);
             continue;
         }
     }
@@ -1147,10 +1174,14 @@ rt_int32_t sdio_attach_irq(struct rt_sdio_function *func,
         return ret;
 
     func->irq_handler = handler;
+    sdio_single_irq_set(func->card);
 
     ret = sdio_irq_thread_create(func->card);
     if (ret)
+    {
         func->irq_handler = RT_NULL;
+        sdio_single_irq_set(func->card);
+    }
 
     return ret;
 }
@@ -1171,6 +1202,7 @@ rt_int32_t sdio_detach_irq(struct rt_sdio_function *func)
     if (func->irq_handler)
     {
         func->irq_handler = RT_NULL;
+        sdio_single_irq_set(func->card);
         sdio_irq_thread_delete(func->card);
     }
 

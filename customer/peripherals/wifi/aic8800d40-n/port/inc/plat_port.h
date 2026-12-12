@@ -12,6 +12,9 @@
 #define _PLAT_PORT_H_
 
 #include "aic_porting_types.h"
+#ifdef RT_THREAD
+    #include <rtconfig.h>
+#endif
 
 /* Common macros */
 #define DRV_TRG_SDIO                64
@@ -41,7 +44,11 @@ extern int aicwifi_wpa_log_level;
  * need changing; the host sources stay untouched.
  * ============================================================ */
 #ifndef CONFIG_PRIO_HIGH_IS_LARGE
-    #define CONFIG_PRIO_HIGH_IS_LARGE  1
+    #ifdef RT_THREAD
+        #define CONFIG_PRIO_HIGH_IS_LARGE  0
+    #else
+        #define CONFIG_PRIO_HIGH_IS_LARGE  1
+    #endif
 #endif
 
 #if CONFIG_PRIO_HIGH_IS_LARGE
@@ -54,7 +61,15 @@ extern int aicwifi_wpa_log_level;
     #define PRIO_LOWER(base, offset)    ((base) + (offset))
 #endif
 
-#define TCPIP_PRIORITY              (29)
+#ifndef TCPIP_PRIORITY
+    #if defined(RT_THREAD) && defined(RT_LWIP_TCPTHREAD_PRIORITY)
+        #define TCPIP_PRIORITY              (RT_LWIP_TCPTHREAD_PRIORITY)
+    #elif defined(RT_THREAD)
+        #define TCPIP_PRIORITY              (10)
+    #else
+        #define TCPIP_PRIORITY              (29)
+    #endif
+#endif
 #define TASK_END_PRIO               (32)
 #define DYNAMIC_PRIORITY            (0)
 
@@ -62,12 +77,12 @@ extern int aicwifi_wpa_log_level;
 #define SDIO_DATRX_PRIORITY         PRIO_LOWER(SDIO_TASK_PRI, 1)
 #define SDIO_OOBIRQ_PRIORITY        (SDIO_TASK_PRI)
 #define SDIO_PWRCLT_PRIORITY        PRIO_LOWER(TCPIP_PRIORITY, 3)
-#define FHOST_CNTRL_PRIORITY        PRIO_HIGHER(TCPIP_PRIORITY, 1)
-#define FHOST_WPA_PRIORITY          (TCPIP_PRIORITY)
+#define FHOST_CNTRL_PRIORITY        PRIO_LOWER(TCPIP_PRIORITY, 1)
+#define FHOST_WPA_PRIORITY          PRIO_LOWER(TCPIP_PRIORITY, 2)
 #ifndef PROTECT_TX_ADMA
-    #define FHOST_TX_PRIORITY           PRIO_LOWER(TCPIP_PRIORITY, 1)
+    #define FHOST_TX_PRIORITY           (TCPIP_PRIORITY)
 #else
-    #define FHOST_TX_PRIORITY           PRIO_LOWER(TCPIP_PRIORITY, 2)
+    #define FHOST_TX_PRIORITY           PRIO_LOWER(TCPIP_PRIORITY, 1)
 #endif
 #define FHOST_RX_PRIORITY           PRIO_HIGHER(TCPIP_PRIORITY, 1)
 #define FHOST_TCPACK_PRIORITY       (TCPIP_PRIORITY)
@@ -101,10 +116,10 @@ extern uint32_t task_end_prio;
 #define FHOST_CNTRL_STACK_SIZE      (2048)
 #define FHOST_WPA_STACK_SIZE        (3072)
 #define FHOST_TX_STACK_SIZE         (2048)
-#define FHOST_RX_STACK_SIZE         (2048)
+#define FHOST_RX_STACK_SIZE         (4096)
 #define FHOST_TCPACK_STACK_SIZE     (2048)
 #define CLI_CMD_STACK_SIZE          (1024)
-#define RWNX_TIMER_STACK_SIZE       (1024)
+#define RWNX_TIMER_STACK_SIZE       (2048)
 #define RWNX_WIFI_STACK_SIZE        (4096)
 #define RWNX_APM_STACK_SIZE         (1024)
 

@@ -124,6 +124,7 @@ struct rt_mmcsd_host
     struct rt_semaphore  sem_ack;
 
     rt_uint32_t       sdio_irq_num;
+    struct rt_sdio_function *sdio_single_irq;
     struct rt_semaphore    *sdio_irq_sem;
     struct rt_thread     *sdio_irq_thread;
 

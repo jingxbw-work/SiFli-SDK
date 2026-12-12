@@ -582,7 +582,7 @@ RT_WEAK void *mem_calloc(mem_size_t count, mem_size_t size)
     return rt_calloc(count, size);
 }
 
-void *mem_trim(void *mem, mem_size_t size)
+RT_WEAK void *mem_trim(void *mem, mem_size_t size)
 {
     // return rt_realloc(mem, size);
     /* not support trim yet */
@@ -648,7 +648,7 @@ void ppp_trace(int level, const char *format, ...)
  * @param descr1 description of the element source shown on error
  * @param descr2 description of the element source shown on error
  */
-void mem_overflow_check_raw(void *p, size_t size, const char *descr1, const char *descr2)
+RT_WEAK void mem_overflow_check_raw(void *p, size_t size, const char *descr1, const char *descr2)
 {
 #if MEM_SANITY_REGION_AFTER_ALIGNED || MEM_SANITY_REGION_BEFORE_ALIGNED
     u16_t k;
@@ -689,7 +689,7 @@ void mem_overflow_check_raw(void *p, size_t size, const char *descr1, const char
 /**
  * Initialize the restricted area of a mem element.
  */
-void mem_overflow_init_raw(void *p, size_t size)
+RT_WEAK void mem_overflow_init_raw(void *p, size_t size)
 {
 #if MEM_SANITY_REGION_BEFORE_ALIGNED > 0 || MEM_SANITY_REGION_AFTER_ALIGNED > 0
     u8_t *m;

@@ -162,6 +162,13 @@ static void DMA_Init(DMA_HandleTypeDef *hdma)
     tmp &= ((uint32_t)~(DMA_CCR_PL    | DMA_CCR_MSIZE  | DMA_CCR_PSIZE  |
                         DMA_CCR_MINC  | DMA_CCR_PINC   | DMA_CCR_CIRC   |
                         DMA_CCR_DIR   | DMA_CCR_MEM2MEM));
+#ifdef DMA_SUPPORT_GPDMA
+    if (hdma->IsGPDMA)
+    {
+        tmp &= ~((uint32_t)(GPDMA_CCR1_DBURST | GPDMA_CCR1_SBURST |
+                            GPDMA_CCR1_DFIX   | GPDMA_CCR1_SFIX));
+    }
+#endif /* DMA_SUPPORT_GPDMA */
 
     /* Prepare the DMA Channel configuration */
     priority = DMA_AdjustPriority(&hdma->Init);
@@ -185,13 +192,20 @@ static void DMA_Init(DMA_HandleTypeDef *hdma)
     if (hdma->Init.Direction != DMA_MEMORY_TO_MEMORY)
     {
         uint8_t index;
+        uint32_t csel_mask = DMA_CSELR_C1S;
+#ifdef DMA_SUPPORT_GPDMA
+        if (hdma->IsGPDMA)
+        {
+            csel_mask = GPDMA_CSELR1_C1S;
+        }
+#endif /* DMA_SUPPORT_GPDMA */
         index = (hdma->ChannelIndex >> 2) & 7;
 
         mask = HAL_DisableInterrupt();
         if (index <= 3)
         {
             /* Reset request selection for DMA1 Channelx */
-            hdma->DmaBaseAddress->CSELR1 &= ~(DMA_CSELR_C1S << (index * DMAC_CSELR1_C2S_Pos));
+            hdma->DmaBaseAddress->CSELR1 &= ~(csel_mask << (index * DMAC_CSELR1_C2S_Pos));
 
             /* Configure request selection for DMA1 Channelx */
             hdma->DmaBaseAddress->CSELR1 |= (uint32_t)(hdma->Init.Request << (index * DMAC_CSELR1_C2S_Pos));
@@ -200,7 +214,7 @@ static void DMA_Init(DMA_HandleTypeDef *hdma)
         {
             index &= 3;
             /* Reset request selection for DMA1 Channelx */
-            hdma->DmaBaseAddress->CSELR2 &= ~(DMA_CSELR_C1S << (index * DMAC_CSELR1_C2S_Pos));
+            hdma->DmaBaseAddress->CSELR2 &= ~(csel_mask << (index * DMAC_CSELR1_C2S_Pos));
 
             /* Configure request selection for DMA1 Channelx */
             hdma->DmaBaseAddress->CSELR2 |= (uint32_t)(hdma->Init.Request << (index * DMAC_CSELR1_C2S_Pos));
@@ -874,16 +888,25 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_DeInit(DMA_HandleTypeDef *hdma)
     hdma->DmaBaseAddress->IFCR = (DMA_ISR_GIF1 << (hdma->ChannelIndex & 0x1cU));
 
     /* Reset DMA channel selection register */
-    if ((hdma->ChannelIndex >> 2) <= 3)
     {
-        hdma->DmaBaseAddress->CSELR1 &= ~(DMA_CSELR_C1S << ((hdma->ChannelIndex & 0x1cU) << 1));
-    }
-    else
-    {
-        uint8_t index;
-        index = hdma->ChannelIndex >> 2;
-        index = (index - 4) & 3;
-        hdma->DmaBaseAddress->CSELR2 &= ~(DMA_CSELR_C1S << (index * DMAC_CSELR1_C2S_Pos));
+        uint32_t csel_mask = DMA_CSELR_C1S;
+#ifdef DMA_SUPPORT_GPDMA
+        if (hdma->IsGPDMA)
+        {
+            csel_mask = GPDMA_CSELR1_C1S;
+        }
+#endif /* DMA_SUPPORT_GPDMA */
+        if ((hdma->ChannelIndex >> 2) <= 3)
+        {
+            hdma->DmaBaseAddress->CSELR1 &= ~(csel_mask << ((hdma->ChannelIndex & 0x1cU) << 1));
+        }
+        else
+        {
+            uint8_t index;
+            index = hdma->ChannelIndex >> 2;
+            index = (index - 4) & 3;
+            hdma->DmaBaseAddress->CSELR2 &= ~(csel_mask << (index * DMAC_CSELR1_C2S_Pos));
+        }
     }
 
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC

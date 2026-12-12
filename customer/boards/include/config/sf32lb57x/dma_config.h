@@ -172,11 +172,6 @@ extern "C" {
 #define FLASH1_DMA_INSTANCE                    DMA1_Channel3
 #define FLASH1_DMA_IRQ                         DMAC1_CH3_IRQn
 
-#define SDMMC1_DMA_IRQHandler                  DMAC1_CH3_IRQHandler
-#define SDMMC1_DMA_IRQ_PRIO                    0
-#define SDMMC1_DMA_INSTANCE                    DMA1_Channel3
-#define SDMMC1_DMA_IRQ                         DMAC1_CH3_IRQn
-
 #define SDMMC2_DMA_IRQHandler                  DMAC1_CH3_IRQHandler
 #define SDMMC2_DMA_IRQ_PRIO                    0
 #define SDMMC2_DMA_INSTANCE                    DMA1_Channel3
@@ -432,6 +427,11 @@ extern "C" {
 #define UART2_TX_DMA_IRQ                       DMAC1_CH5_IRQn
 
 /* DMA1 channel6 */
+#define SDMMC1_DMA_IRQHandler                  DMAC1_CH6_IRQHandler
+#define SDMMC1_DMA_IRQ_PRIO                    0
+#define SDMMC1_DMA_INSTANCE                    DMA1_Channel6
+#define SDMMC1_DMA_IRQ                         DMAC1_CH6_IRQn
+
 #define UART1_DMA_TX_IRQHandler                DMAC1_CH6_IRQHandler
 #define UART1_TX_DMA_IRQ_PRIO                  0
 #define UART1_TX_DMA_INSTANCE                  DMA1_Channel6

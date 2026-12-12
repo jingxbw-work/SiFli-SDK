@@ -69,11 +69,12 @@ struct rthw_sdio
     {
         DMA_HandleTypeDef handle_rx;
         DMA_HandleTypeDef handle_tx;
+        rt_uint8_t active_dir;  /* 0: none, 1: tx, 2: rx */
     } dma;
     /* irq state, 0: enabled, 1: disabled */
     rt_uint32_t irq_state;
     /* logical SDIO card (DAT1) IRQ enable state tracked by rthw_sdio_irq_update */
-    rt_uint8_t sdio_irq_en;
+    volatile rt_uint8_t sdio_irq_en;
     struct rt_mmcsd_host *host;
     struct rt_event event;
     struct rt_mutex mutex;
@@ -442,7 +443,7 @@ static int rthw_sdio_wait_completed(struct rthw_sdio *sdio)
         }
         else
         {
-            LOG_D("err:0x%08x, %s%s%s%s%s%s%s cmd:%d arg:0x%08x rw:%c len:%d blksize:%d, rci:%d, tick %d\n",
+            LOG_W("err:0x%08x, %s%s%s%s%s%s%s cmd:%d arg:0x%08x rw:%c len:%d blksize:%d, rci:%d, tick %d",
                   status,
                   status & HW_SDIO_IT_CCRCFAIL  ? "CCRCFAIL "    : "",
                   status & HW_SDIO_IT_DCRCFAIL  ? "DCRCFAIL "    : "",
@@ -806,6 +807,10 @@ IRQ_MASK:
             data->err = -RT_ETIMEOUT;
             cmd->err = -RT_ETIMEOUT;
         }
+        else if ((data->flags & DATA_DIR_READ) && IS_DCACHED_RAM(pkg->buff))
+        {
+            SCB_InvalidateDCache_by_Addr(pkg->buff, data->blks * data->blksize);
+        }
 #endif
         if (HAL_OK == dma_res)
         {
@@ -1063,6 +1068,7 @@ void rthw_sdio_irq_update(struct rt_mmcsd_host *host, rt_int32_t enable)
 {
     struct rthw_sdio *sdio = host->private_data;
     SD_TypeDef *instance = sdio->des.instance;
+    rt_base_t level = rt_hw_interrupt_disable();
 
     sdio->sdio_irq_en = enable ? 1U : 0U;
 
@@ -1084,6 +1090,7 @@ void rthw_sdio_irq_update(struct rt_mmcsd_host *host, rt_int32_t enable)
         HAL_SDMMC_SET_IRQ_MASK(instance, mask);
         HAL_SDMMC_DISABLE_CEATA_MODE(instance);
     }
+    rt_hw_interrupt_enable(level);
 }
 
 /**
@@ -1190,7 +1197,8 @@ int rthw_sdio_irq_process(struct rt_mmcsd_host *host)
         //sdio_irq_wakeup(host);
     }
 #if 1
-    if ((intstatus & SD_SR_SDIO) && (HAL_SDMMC_GET_IRQ_MASK(instance) & SD_IER_SDIO_MASK)) //0x10000
+    if ((intstatus & SD_SR_SDIO) && sdio->sdio_irq_en &&
+        (HAL_SDMMC_GET_IRQ_MASK(instance) & SD_IER_SDIO_MASK)) //0x10000
     {
         HAL_SDMMC_CLR_INT(instance, SD_SR_SDIO);
         sdio_irq_wakeup(host);
@@ -1295,17 +1303,15 @@ struct rt_mmcsd_host *sdio_host_create(struct rthw_sdio *sdio)
     sdio->cmd_to = HAL_SDMMC_DEFAULT_TIMEOUT;
     sdio->part_offset = 0;
 
+    /* Enable high-speed (up to SDIO_MAX_FREQ) by default on both SDIO and TF/SD slots. */
+    host->flags |= MMCSD_SUP_HIGHSPEED;
+    host->freq_max = SDIO_MAX_FREQ;
     if (((host->flags & MMCSD_HOST_TYPE_MASK) >> MMCSD_HOST_TYPE_POS) == 2U)
     {
-        /* Enable 48 MHz high-speed only on SDIO (Wi-Fi); keep TF cards at
-         * stable default speed (<= 25 MHz). */
-        host->flags |= MMCSD_SUP_HIGHSPEED;
-        host->freq_max = SDIO_MAX_FREQ;
         rthw_sdio_irq_update(host, 1);
     }
     else
     {
-        host->freq_max = (SDIO_MAX_FREQ < 25000000U) ? SDIO_MAX_FREQ : 25000000U;
         rthw_sdio_irq_update(host, 0);
     }
 #if defined(SD_INSERT_DETECT_PIN) && (SD_INSERT_DETECT_PIN != -1)
@@ -1343,29 +1349,40 @@ struct rt_mmcsd_host *sdio_host_create(struct rthw_sdio *sdio)
   */
 static rt_err_t SD_LowLevel_DMA_TxConfig(struct rthw_sdio *sdio, uint32_t *src, uint32_t *dst, uint32_t BufferSize)
 {
-    static uint32_t size = 0;
-    size += BufferSize * 4;
     const struct sifli_sdio_config *config;
     HAL_StatusTypeDef status = HAL_ERROR;
 
     config = sdio->cfg;
     for (int retry = 0; retry < 50; retry++)
     {
-        sdio->dma.handle_tx.Instance = config->dma_tx.Instance;
-        sdio->dma.handle_tx.Init.Request             = config->dma_tx.request;
-        sdio->dma.handle_tx.Init.Direction           = DMA_MEMORY_TO_PERIPH;
-        sdio->dma.handle_tx.Init.PeriphInc           = DMA_PINC_DISABLE;
-        sdio->dma.handle_tx.Init.MemInc              = DMA_MINC_ENABLE;
-        sdio->dma.handle_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
-        sdio->dma.handle_tx.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
-        sdio->dma.handle_tx.Init.Mode                = DMA_NORMAL;
-        sdio->dma.handle_tx.Init.Priority            = DMA_PRIORITY_MEDIUM;
-        sdio->dma.handle_tx.Init.BurstSize           = 1;
+#ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+        if (sdio->dma.handle_tx.State == HAL_DMA_STATE_RESET)
+#else
+        if ((sdio->dma.active_dir != 1) || (sdio->dma.handle_tx.State == HAL_DMA_STATE_RESET))
+#endif
+        {
+            sdio->dma.handle_tx.Instance = config->dma_tx.Instance;
+            sdio->dma.handle_tx.Init.Request             = config->dma_tx.request;
+            sdio->dma.handle_tx.Init.Direction           = DMA_MEMORY_TO_PERIPH;
+            sdio->dma.handle_tx.Init.PeriphInc           = DMA_PINC_DISABLE;
+            sdio->dma.handle_tx.Init.MemInc              = DMA_MINC_ENABLE;
+            sdio->dma.handle_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+            sdio->dma.handle_tx.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
+            sdio->dma.handle_tx.Init.Mode                = DMA_NORMAL;
+            sdio->dma.handle_tx.Init.Priority            = DMA_PRIORITY_HIGH;
+            sdio->dma.handle_tx.Init.BurstSize           = 0;
 
-        HAL_DMA_DeInit(&sdio->dma.handle_tx);
-        status = HAL_DMA_Init(&sdio->dma.handle_tx);
-        if (status == HAL_OK)
-            status = HAL_DMA_Start(&sdio->dma.handle_tx, (uint32_t)src, (uint32_t)dst, BufferSize);
+            status = HAL_DMA_Init(&sdio->dma.handle_tx);
+            if (status != HAL_OK)
+            {
+                if (status != HAL_BUSY)
+                    break;
+                rt_thread_mdelay(1);
+                continue;
+            }
+            sdio->dma.active_dir = 1;
+        }
+        status = HAL_DMA_Start(&sdio->dma.handle_tx, (uint32_t)src, (uint32_t)dst, BufferSize);
         if (status == HAL_OK)
             return RT_EOK;
         if (status != HAL_BUSY)
@@ -1389,21 +1406,34 @@ static rt_err_t SD_LowLevel_DMA_RxConfig(struct rthw_sdio *sdio, uint32_t *src, 
     config = sdio->cfg;
     for (int retry = 0; retry < 50; retry++)
     {
-        sdio->dma.handle_rx.Instance = config->dma_rx.Instance;
-        sdio->dma.handle_rx.Init.Request             = config->dma_rx.request;
-        sdio->dma.handle_rx.Init.Direction           = DMA_PERIPH_TO_MEMORY;
-        sdio->dma.handle_rx.Init.PeriphInc           = DMA_PINC_DISABLE;
-        sdio->dma.handle_rx.Init.MemInc              = DMA_MINC_ENABLE;
-        sdio->dma.handle_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
-        sdio->dma.handle_rx.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
-        sdio->dma.handle_rx.Init.Mode                = DMA_NORMAL;
-        sdio->dma.handle_rx.Init.Priority            = DMA_PRIORITY_LOW;
-        sdio->dma.handle_rx.Init.BurstSize           = 1;
+#ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+        if (sdio->dma.handle_rx.State == HAL_DMA_STATE_RESET)
+#else
+        if ((sdio->dma.active_dir != 2) || (sdio->dma.handle_rx.State == HAL_DMA_STATE_RESET))
+#endif
+        {
+            sdio->dma.handle_rx.Instance = config->dma_rx.Instance;
+            sdio->dma.handle_rx.Init.Request             = config->dma_rx.request;
+            sdio->dma.handle_rx.Init.Direction           = DMA_PERIPH_TO_MEMORY;
+            sdio->dma.handle_rx.Init.PeriphInc           = DMA_PINC_DISABLE;
+            sdio->dma.handle_rx.Init.MemInc              = DMA_MINC_ENABLE;
+            sdio->dma.handle_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+            sdio->dma.handle_rx.Init.MemDataAlignment    = DMA_MDATAALIGN_WORD;
+            sdio->dma.handle_rx.Init.Mode                = DMA_NORMAL;
+            sdio->dma.handle_rx.Init.Priority            = DMA_PRIORITY_HIGH;
+            sdio->dma.handle_rx.Init.BurstSize           = 0;
 
-        HAL_DMA_DeInit(&sdio->dma.handle_rx);
-        status = HAL_DMA_Init(&sdio->dma.handle_rx);
-        if (status == HAL_OK)
-            status = HAL_DMA_Start(&sdio->dma.handle_rx, (uint32_t)src, (uint32_t)dst, BufferSize);
+            status = HAL_DMA_Init(&sdio->dma.handle_rx);
+            if (status != HAL_OK)
+            {
+                if (status != HAL_BUSY)
+                    break;
+                rt_thread_mdelay(1);
+                continue;
+            }
+            sdio->dma.active_dir = 2;
+        }
+        status = HAL_DMA_Start(&sdio->dma.handle_rx, (uint32_t)src, (uint32_t)dst, BufferSize);
         if (status == HAL_OK)
             return RT_EOK;
         if (status != HAL_BUSY)
@@ -1614,7 +1644,7 @@ static int rt_sdio_freq_chg(const struct rt_device *device, uint8_t mode)
     instance = sdio->des.instance;
     clk_stopped = (instance->CLKCR & SD_CLKCR_STOP_CLK) != 0;
     hclk = HAL_RCC_GetHCLKFreq(CORE_ID_HCPU);
-    max_clk = hclk >= 240000000 ? SDIO_MAX_FREQ : 24000000;
+    max_clk = (hclk >= 2U * SDIO_MIN_FREQ) ? (hclk / 2U) : SDIO_MIN_FREQ;
     if (max_clk > sdio->host->freq_max)
         max_clk = sdio->host->freq_max;
     sdio_clk = sdio->host->io_cfg.clock;

@@ -403,7 +403,7 @@ static rt_err_t rt_mmcsd_req_blk(struct rt_mmcsd_card *card,
                             cmd.err = -RT_ETIMEOUT;
                             break;
                         }
-                        if (++polls > 32)
+                        if (++polls > 5)
                             rt_thread_mdelay(1);
                     }
                     /*

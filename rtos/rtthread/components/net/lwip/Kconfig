@@ -56,6 +56,22 @@ if RT_USING_LWIP
         default 8 if ARCH_CPU_64BIT
         default 4
 
+    config RT_LWIP_MEM_IN_PSRAM
+        bool "Place lwIP heap and memory pools in PSRAM"
+        depends on BSP_USING_PSRAM
+        default n
+        help
+            Place lwIP static heap (ram_heap) and memp pools in DCached PSRAM
+            to free internal SRAM for DMA buffers and enable larger TCP/UDP buffers.
+
+    config RT_LWIP_MEM_SIZE
+        int "lwIP heap size in bytes (MEM_SIZE)"
+        default 1600
+
+    config RT_LWIP_MEMP_NUM_PBUF
+        int "Number of memp struct pbufs (MEMP_NUM_PBUF)"
+        default 32
+
     config RT_LWIP_IGMP
         bool "IGMP protocol"
         default y
@@ -162,7 +178,62 @@ if RT_USING_LWIP
     config RT_LWIP_TCP_WND
         int "the size of TCP send window"
         default 8196
+
+    config RT_LWIP_TCP_WND_SCALE
+        bool "Enable TCP window scaling (LWIP_WND_SCALE)"
+        default n
+        help
+            Enable RFC 1323 TCP window scaling so lwIP parses peer window scale
+            options and supports TCP_SND_BUF/TCP_WND > 64KB.
     endif
+
+    config RT_LWIP_UDP_RECVMBOX_SIZE
+        int "UDP receive mailbox size"
+        default 32 if AIC_WLAN_AIC8800D40L || AIC_WLAN_AIC8800D40N
+        default 1
+
+    config RT_LWIP_MEMP_NUM_NETBUF
+        int "the number of struct netbufs (MEMP_NUM_NETBUF)"
+        default 32 if AIC_WLAN_AIC8800D40L || AIC_WLAN_AIC8800D40N
+        default 2
+
+    config RT_LWIP_TCP_RECVMBOX_SIZE
+        int "TCP receive mailbox size"
+        default 32
+
+    config RT_LWIP_RECV_BUFSIZE_DEFAULT
+        int "Default socket receive buffer size (RECV_BUFSIZE_DEFAULT)"
+        default 8192
+
+    config RT_LWIP_TCPIP_CORE_LOCKING_INPUT
+        bool "Enable direct core-locking RX input (LWIP_TCPIP_CORE_LOCKING_INPUT)"
+        depends on RT_USING_LWIP212
+        default n
+        help
+            Process received packets directly under the TCPIP core lock instead
+            of posting through tcpip_mbox to tcpip_thread.
+
+    config RT_LWIP_SUPPORT_CUSTOM_PBUF
+        bool "Enable custom pbuf support (LWIP_SUPPORT_CUSTOM_PBUF)"
+        default n
+        help
+            Explicitly enable PBUF_FLAG_IS_CUSTOM for zero-copy RX network drivers.
+
+    config RT_LWIP_PBUF_LINK_ENCAPSULATION_HLEN
+        int "Extra link encapsulation headroom in pbufs"
+        default 0
+        help
+            Reserve extra headroom before Ethernet header for zero-copy TX drivers
+            (e.g. 28 bytes for AIC8800 hostdesc).
+
+    config RT_LWIP_NETIF_TX_SINGLE_PBUF
+        bool "Ensure single-pbuf TX packets (LWIP_NETIF_TX_SINGLE_PBUF)"
+        default n
+        help
+            Allocate a single contiguous PBUF_RAM for outgoing packets (with
+            checksum-on-copy for UDP) instead of chaining a volatile PBUF_REF.
+            Prevents use-after-return races in asynchronous TX drivers and
+            avoids scatter-gather linearization overhead.
 
     config RT_LWIP_TCPTHREAD_PRIORITY
         int "the priority level value of lwIP thread"

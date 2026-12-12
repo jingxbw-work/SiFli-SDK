@@ -22,6 +22,65 @@
 #include <rtthread.h>
 #include <rthw.h>      /* [AIC8800-PORT][SiFli] rt_hw_interrupt_disable/enable */
 #include <rtdevice.h>
+#ifdef BSP_USING_PSRAM
+#include <stdbool.h>
+#include "mem_section.h"
+
+/* Dedicated 4-slot x 36928B (strictly 32B-aligned, covers 72*512+32 = 36896B)
+ * PSRAM slab for aicwf_sdio_rx_task dynamic SDIO RX bursts (512*N+32).
+ * Uses 0 B of HPSYS L1 SRAM and avoids heap fragmentation while sdio_port.c
+ * stages active 48 MHz SDIO DMA through a single L1 SRAM bounce buffer. */
+#define AIC_SDIO_RX_SLAB_CNT     (4U)
+#define AIC_SDIO_RX_SLAB_MIN     (2048U)
+#define AIC_SDIO_RX_SLAB_BLK     (36896U)
+#define AIC_SDIO_RX_SLAB_STRIDE  (36928U)
+
+L2_RET_BSS_SECT_BEGIN(aic_sdio_rx_slab)
+ALIGN(32) static rt_uint8_t g_aic_sdio_rx_slab[AIC_SDIO_RX_SLAB_CNT][AIC_SDIO_RX_SLAB_STRIDE] L2_RET_BSS_SECT(aic_sdio_rx_slab);
+L2_RET_BSS_SECT_END
+
+static volatile uint32_t g_aic_sdio_rx_slab_free = (1U << AIC_SDIO_RX_SLAB_CNT) - 1U;
+
+static void *aicwf_sdio_rx_slab_alloc(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    uint32_t mask = g_aic_sdio_rx_slab_free;
+    if (mask == 0U)
+    {
+        rt_hw_interrupt_enable(level);
+        return NULL;
+    }
+    unsigned idx = (unsigned)__builtin_ctz(mask);
+    g_aic_sdio_rx_slab_free = mask & ~(1U << idx);
+    rt_hw_interrupt_enable(level);
+    return &g_aic_sdio_rx_slab[idx][0];
+}
+
+static bool aicwf_sdio_rx_slab_try_free(void *ptr)
+{
+    uintptr_t base = (uintptr_t)&g_aic_sdio_rx_slab[0][0];
+    uintptr_t addr = (uintptr_t)ptr;
+    if (addr < base || addr >= base + sizeof(g_aic_sdio_rx_slab))
+    {
+        return false;
+    }
+    uintptr_t off = addr - base;
+    if ((off % AIC_SDIO_RX_SLAB_STRIDE) != 0U)
+    {
+        return false;
+    }
+    unsigned idx = (unsigned)(off / AIC_SDIO_RX_SLAB_STRIDE);
+    rt_base_t level = rt_hw_interrupt_disable();
+    g_aic_sdio_rx_slab_free |= (1U << idx);
+    rt_hw_interrupt_enable(level);
+    return true;
+}
+
+uint32_t aicwf_rtos_sdio_rx_slab_free_cnt(void)
+{
+    return (uint32_t)__builtin_popcount(g_aic_sdio_rx_slab_free);
+}
+#endif /* BSP_USING_PSRAM */
 
 /* Forward declarations for static functions used before definition */
 rtos_task_handle aicwf_rtos_get_current_task(void);
@@ -544,27 +603,41 @@ void aicwf_rtos_udelay(unsigned int us)
  */
 void *aicwf_rtos_malloc(uint32_t size)
 {
-#ifdef CONFIG_RTOS_RESLIST
     void *pdata = NULL;
-    OsResSt st;
 
+    if (size == 0)
+    {
+        return NULL;
+    }
+
+    /* Fast path: high-frequency SDIO RX aggregation burst buffers use the
+     * lock-free PSRAM slab and bypass res_list to avoid extra OsResList malloc,
+     * global mutex contention, and O(N) free scans. Init/control allocations
+     * still register in res_list so aicwf_rtos_remove_all() leaks 0 B on close. */
+#ifdef BSP_USING_PSRAM
+    if (size > AIC_SDIO_RX_SLAB_MIN && size <= AIC_SDIO_RX_SLAB_BLK &&
+        (size & 0x1FFU) == 32U)
+    {
+        pdata = aicwf_sdio_rx_slab_alloc();
+        if (pdata != NULL)
+        {
+            return pdata;
+        }
+    }
+#endif
+#ifdef CONFIG_RTOS_RESLIST
     if (rtos_remain_cnt > AIC_RTOS_MEM_MAX)
     {
         DBG_OSAL_INF("[rtos]rtos malloc none space\r\n");
-        return NULL;
-    }
-    if (size == 0)
-    {
-        DBG_OSAL_INF("[rtos]rtos malloc size 0\r\n");
         return NULL;
     }
 
     pdata = malloc(size);
     if (pdata)
     {
-        void *tref = NULL;
+        OsResSt st;
+        void *tref = aicwf_rtos_get_current_task();
         char *name = NULL;
-        tref = aicwf_rtos_get_current_task();
 #if !RTOS_INFO_SHORT
         name = aicwf_rtos_get_task_name(tref);
 #endif
@@ -577,18 +650,15 @@ void *aicwf_rtos_malloc(uint32_t size)
     }
     else
     {
-        DBG_OSAL_ERR("[rtos]malloc fail\r\n");
+        DBG_OSAL_ERR("[rtos]malloc fail (size=%u)\r\n", size);
     }
-
-#else /* CONFIG_RTOS_RESLIST */
-
-    void *pdata = malloc(size);
+#else
+    pdata = malloc(size);
     if (!pdata)
     {
-        DBG_OSAL_ERR("[rtos]malloc fail\r\n");
+        DBG_OSAL_ERR("[rtos]malloc fail (size=%u)\r\n", size);
     }
-
-#endif /* CONFIG_RTOS_RESLIST */
+#endif
 
     return pdata;
 }
@@ -625,17 +695,20 @@ void *aicwf_rtos_calloc(uint32_t nb_elt, uint32_t size)
  */
 void aicwf_rtos_free(void *ptr)
 {
-#ifdef CONFIG_RTOS_RESLIST
     if (ptr != NULL)
     {
-        aicwf_rtos_res_list_release(ptr, RES_TYPE_MEM);
-    }
-
-#else
-
-    free(ptr);
-
+#ifdef BSP_USING_PSRAM
+        if (aicwf_sdio_rx_slab_try_free(ptr))
+        {
+            return;
+        }
 #endif
+#ifdef CONFIG_RTOS_RESLIST
+        aicwf_rtos_res_list_release(ptr, RES_TYPE_MEM);
+#else
+        free(ptr);
+#endif
+    }
 }
 
 
@@ -658,8 +731,19 @@ void aicwf_rtos_mem_cur_cnt(uint32_t *mtot, uint32_t *ftot, uint32_t *rtot)
 /**
  * @brief Remove all RTOS resources and reset memory statistics
  */
+#ifdef CONFIG_SDIO_SUPPORT
+extern void aicwf_sdio_data_pools_free(void);
+#endif
+
 void aicwf_rtos_remove_all(void)
 {
+#ifdef BSP_USING_PSRAM
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        g_aic_sdio_rx_slab_free = (1U << AIC_SDIO_RX_SLAB_CNT) - 1U;
+        rt_hw_interrupt_enable(level);
+    }
+#endif
 #ifdef CONFIG_RTOS_RESLIST
     aicwf_rtos_res_release_all();
 
@@ -675,6 +759,9 @@ void aicwf_rtos_remove_all(void)
 #ifdef CONFIG_SOCK_RTOS_AL
     rtos_socket_close_all();
 #endif
+#endif
+#ifdef CONFIG_SDIO_SUPPORT
+    aicwf_sdio_data_pools_free();
 #endif
 }
 
@@ -958,6 +1045,16 @@ char *aicwf_rtos_get_task_name(void *ref)
  * @param task_handle   Output task handle
  * @return 0=success, -3=creation failed
  */
+RT_WEAK rt_thread_t aicwf_rtos_thread_alloc(const char *name,
+                                            void (*entry)(void *parameter),
+                                            void *parameter,
+                                            rt_uint32_t stack_size,
+                                            rt_uint8_t priority,
+                                            rt_uint32_t tick)
+{
+    return rt_thread_create(name, entry, parameter, stack_size, priority, tick);
+}
+
 int aicwf_rtos_task_create(rtos_task_fct func,
                            const char *const name,
                            int task_id,
@@ -971,7 +1068,7 @@ int aicwf_rtos_task_create(rtos_task_fct func,
     rt_thread_t handle;
     void *stack_base = NULL;
 
-    handle = rt_thread_create(name, func, params, stack_depth, prio, 20);
+    handle = aicwf_rtos_thread_alloc(name, func, params, stack_depth, prio, 20);
     if (handle == RT_NULL)
     {
         return -3;
@@ -1020,7 +1117,7 @@ int aicwf_rtos_task_create_only(rtos_task_fct func,
     rt_thread_t handle;
 
     AIC_ASSERT_ERR(task_handle != NULL);
-    handle = rt_thread_create(name, func, params, stack_depth, prio, 20);
+    handle = aicwf_rtos_thread_alloc(name, func, params, stack_depth, prio, 20);
     if (handle == RT_NULL)
     {
         return -3;
