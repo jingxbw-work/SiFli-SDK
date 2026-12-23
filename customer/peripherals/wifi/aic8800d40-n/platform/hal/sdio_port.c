@@ -258,14 +258,14 @@ struct sdio_func *sdio_function_local[SDIOM_MAX_FUNCS];
 static void (*host_sdio_irq_cb)(void);
 
 #ifdef BSP_USING_PSRAM
-/* Two-tier on-demand 32B-aligned HPSYS L1 SRAM DMA staging buffers for
- * 48 MHz SDIO DMA to/from PSRAM (serialized by host->bus_lock):
- *   - Small tier (4 KB): handles beacons, control frames, single-MTU packets
- *     and idle/Portal traffic without pinning 36 KB in L1 SRAM.
- *   - Burst tier (36 KB = 72 * 512 B): allocated lazily when an aggregated
- *     SDIO burst > 4 KB arrives (covers max 72-block RX and 22-pkt TX) and
- *     auto-released after 3 s without > 4 KB bursts, keeping ample L1 SRAM
- *     headroom for concurrent foreground apps (e.g. reader/ACPU).
+/* Two-tier 32B-aligned HPSYS L1 SRAM DMA staging buffers for 48 MHz SDIO DMA
+ * to/from PSRAM (serialized by host->bus_lock):
+ *   - Small tier (4 KB): persistently cached while Wi-Fi is up to handle
+ *     beacons, control frames, and single-MTU packets with zero alloc overhead.
+ *   - Burst tier (> 4 KB .. 36 KB): transiently allocates only the exact
+ *     32B-aligned transfer size for the duration of the CMD53 DMA call and
+ *     releases it immediately afterward, so L1 SRAM is never pinned during
+ *     streaming gaps or when Wi-Fi goes quiet.
  * Both tiers hold 0 B when Wi-Fi is closed. */
 #ifndef AIC_SDIO_SRAM_DMA_SMALL_SIZE
 #define AIC_SDIO_SRAM_DMA_SMALL_SIZE    (4096U)
@@ -274,12 +274,7 @@ static void (*host_sdio_irq_cb)(void);
 #define AIC_SDIO_SRAM_DMA_BURST_SIZE    (36864U)
 #endif
 #define AIC_SDIO_SRAM_DMA_BUF_SIZE      AIC_SDIO_SRAM_DMA_BURST_SIZE
-#ifndef AIC_SDIO_SRAM_BURST_IDLE_MS
-#define AIC_SDIO_SRAM_BURST_IDLE_MS     (3000U)
-#endif
 static uint8_t *s_sdio_sram_small_buf = NULL;
-static uint8_t *s_sdio_sram_burst_buf = NULL;
-static rt_tick_t s_sdio_sram_burst_tick = 0;
 
 static inline bool aicwf_sdio_addr_in_psram(const void *ptr)
 {
@@ -287,25 +282,11 @@ static inline bool aicwf_sdio_addr_in_psram(const void *ptr)
 }
 
 /* Caller MUST hold mmcsd_host_lock(func->card->host). */
-static uint8_t *aicwf_sdio_sram_dma_buf_get(size_t count)
+static uint8_t *aicwf_sdio_sram_dma_buf_acquire(size_t count, bool *transient)
 {
-    rt_tick_t now = rt_tick_get();
-
+    *transient = false;
     if (count <= AIC_SDIO_SRAM_DMA_SMALL_SIZE)
     {
-        if (s_sdio_sram_burst_buf != NULL)
-        {
-            if ((rt_tick_t)(now - s_sdio_sram_burst_tick) >=
-                rt_tick_from_millisecond(AIC_SDIO_SRAM_BURST_IDLE_MS))
-            {
-                rt_free_align(s_sdio_sram_burst_buf);
-                s_sdio_sram_burst_buf = NULL;
-            }
-            else
-            {
-                return s_sdio_sram_burst_buf;
-            }
-        }
         if (s_sdio_sram_small_buf == NULL)
         {
             s_sdio_sram_small_buf = (uint8_t *)rt_malloc_align(AIC_SDIO_SRAM_DMA_SMALL_SIZE, 32);
@@ -315,25 +296,29 @@ static uint8_t *aicwf_sdio_sram_dma_buf_get(size_t count)
 
     if (count <= AIC_SDIO_SRAM_DMA_BURST_SIZE)
     {
-        s_sdio_sram_burst_tick = now;
-        if (s_sdio_sram_burst_buf == NULL)
+        size_t aligned = (count + 31U) & ~(size_t)31U;
+        uint8_t *buf = (uint8_t *)rt_malloc_align(aligned, 32);
+        if (buf != NULL)
         {
-            s_sdio_sram_burst_buf = (uint8_t *)rt_malloc_align(AIC_SDIO_SRAM_DMA_BURST_SIZE, 32);
+            *transient = true;
         }
-        return s_sdio_sram_burst_buf;
+        return buf;
     }
 
     return NULL;
 }
 
+static inline void aicwf_sdio_sram_dma_buf_release(uint8_t *buf, bool transient)
+{
+    if (transient && buf != NULL)
+    {
+        rt_free_align(buf);
+    }
+}
+
 /* Caller MUST hold mmcsd_host_lock(func->card->host). */
 static void aicwf_sdio_sram_dma_buf_free(void)
 {
-    if (s_sdio_sram_burst_buf != NULL)
-    {
-        rt_free_align(s_sdio_sram_burst_buf);
-        s_sdio_sram_burst_buf = NULL;
-    }
     if (s_sdio_sram_small_buf != NULL)
     {
         rt_free_align(s_sdio_sram_small_buf);
@@ -749,7 +734,8 @@ int aicwf_sdio_readsb(uint32_t func_num, void *dst, unsigned int addr, int count
     if (count > 0 && (uint32_t)count <= AIC_SDIO_SRAM_DMA_BUF_SIZE &&
         aicwf_sdio_addr_in_psram(dst))
     {
-        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_get((size_t)count);
+        bool transient = false;
+        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_acquire((size_t)count, &transient);
         if (sram_buf != NULL)
         {
             ret = aic_sdio_io_rw_extended_block(func, 0, addr, 0, sram_buf, count);
@@ -757,6 +743,7 @@ int aicwf_sdio_readsb(uint32_t func_num, void *dst, unsigned int addr, int count
             {
                 memcpy(dst, sram_buf, (size_t)count);
             }
+            aicwf_sdio_sram_dma_buf_release(sram_buf, transient);
         }
         else
         {
@@ -806,11 +793,13 @@ int aicwf_sdio_writesb(uint32_t func_num, unsigned int addr, void *src, int coun
     if (count > 0 && (uint32_t)count <= AIC_SDIO_SRAM_DMA_BUF_SIZE &&
         aicwf_sdio_addr_in_psram(src))
     {
-        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_get((size_t)count);
+        bool transient = false;
+        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_acquire((size_t)count, &transient);
         if (sram_buf != NULL)
         {
             memcpy(sram_buf, src, (size_t)count);
             ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, sram_buf, count);
+            aicwf_sdio_sram_dma_buf_release(sram_buf, transient);
         }
         else
         {
@@ -854,11 +843,13 @@ int aicwf_sdio_writesb_msg(uint32_t func_num, unsigned int addr, void *src, int 
     if (count > 0 && (uint32_t)count <= AIC_SDIO_SRAM_DMA_BUF_SIZE &&
         aicwf_sdio_addr_in_psram(src))
     {
-        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_get((size_t)count);
+        bool transient = false;
+        uint8_t *sram_buf = aicwf_sdio_sram_dma_buf_acquire((size_t)count, &transient);
         if (sram_buf != NULL)
         {
             memcpy(sram_buf, src, (size_t)count);
             ret = aic_sdio_io_rw_extended_block(func, 1, addr, 0, sram_buf, count);
+            aicwf_sdio_sram_dma_buf_release(sram_buf, transient);
         }
         else
         {
