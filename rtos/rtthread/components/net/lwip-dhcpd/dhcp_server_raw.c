@@ -45,6 +45,7 @@
 #include <netif/ethernetif.h>
 #include <lwip/ip.h>
 #include <lwip/init.h>
+#include <lwip/tcpip.h>
 
 #if (LWIP_VERSION) < 0x02000000U
     #error "not support old LWIP"
@@ -94,8 +95,13 @@
 /** Minimum length for request before packet is parsed */
 #define DHCP_MIN_REQUEST_LEN        44
 
-#define LWIP_NETIF_LOCK(...)
-#define LWIP_NETIF_UNLOCK(...)
+#if LWIP_TCPIP_CORE_LOCKING
+    #define LWIP_NETIF_LOCK()   do { if (sys_mutex_valid(&lock_tcpip_core)) LOCK_TCPIP_CORE(); } while (0)
+    #define LWIP_NETIF_UNLOCK() do { if (sys_mutex_valid(&lock_tcpip_core)) UNLOCK_TCPIP_CORE(); } while (0)
+#else
+    #define LWIP_NETIF_LOCK(...)
+    #define LWIP_NETIF_UNLOCK(...)
+#endif
 
 #ifndef DHCP_SERVER_PORT
     #define DHCP_SERVER_PORT 67
@@ -671,12 +677,13 @@ extern void set_if(const char *netif_name, const char *ip_addr, const char *gw_a
 
 void dhcpd_start(const char *netif_name)
 {
-    struct netif *netif = netif_list;
+    struct netif *netif;
     err_t res;
 
     DEBUG_PRINTF("%s: %s\r\n", __FUNCTION__, netif_name);
 
     LWIP_NETIF_LOCK();
+    netif = netif_list;
     if (strlen(netif_name) > sizeof(netif->name))
     {
         DEBUG_PRINTF("network interface name too long!\r\n");
@@ -753,12 +760,13 @@ _exit:
 void dhcpd_stop(const char *netif_name)
 {
     struct dhcp_server *dhcp_server, *server_node;
-    struct netif *netif = netif_list;
+    struct netif *netif;
     struct dhcp_client_node *node, *next;
 
     DEBUG_PRINTF("%s: %s\r\n", __FUNCTION__, netif_name);
 
     LWIP_NETIF_LOCK();
+    netif = netif_list;
     if (strlen(netif_name) > sizeof(netif->name))
     {
         DEBUG_PRINTF("network interface name too long!\r\n");

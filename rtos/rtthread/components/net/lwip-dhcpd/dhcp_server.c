@@ -47,6 +47,7 @@
 #include <netif/ethernetif.h>
 #include <lwip/ip.h>
 #include <lwip/init.h>
+#include <lwip/tcpip.h>
 
 #if (LWIP_VERSION) >= 0x02000000U
     #include <lwip/prot/dhcp.h>
@@ -528,13 +529,17 @@ static void dhcpd_thread_entry(void *parameter)
 void dhcpd_start(const char *netif_name)
 {
     rt_thread_t thread;
-    struct netif *netif = netif_list;
+    struct netif *netif;
 
     if (strlen(netif_name) > sizeof(netif->name))
     {
         rt_kprintf("network interface name too long!\r\n");
         return;
     }
+#if LWIP_TCPIP_CORE_LOCKING
+    if (sys_mutex_valid(&lock_tcpip_core)) LOCK_TCPIP_CORE();
+#endif
+    netif = netif_list;
     while (netif != RT_NULL)
     {
         if (strncmp(netif_name, netif->name, sizeof(netif->name)) == 0)
@@ -543,6 +548,9 @@ void dhcpd_start(const char *netif_name)
         netif = netif->next;
         if (netif == RT_NULL)
         {
+#if LWIP_TCPIP_CORE_LOCKING
+            if (sys_mutex_valid(&lock_tcpip_core)) UNLOCK_TCPIP_CORE();
+#endif
             rt_kprintf("network interface: %s not found!\r\n", netif_name);
             return;
         }
@@ -558,6 +566,9 @@ void dhcpd_start(const char *netif_name)
 
         netif_set_up(netif);
     }
+#if LWIP_TCPIP_CORE_LOCKING
+    if (sys_mutex_valid(&lock_tcpip_core)) UNLOCK_TCPIP_CORE();
+#endif
 
     thread = rt_thread_create("dhcpd",
                               dhcpd_thread_entry, netif,

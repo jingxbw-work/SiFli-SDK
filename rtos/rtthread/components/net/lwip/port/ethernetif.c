@@ -80,6 +80,14 @@
 #define netifapi_netif_set_link_up(n)      netifapi_netif_common(n, netif_set_link_up, NULL)
 #define netifapi_netif_set_link_down(n)    netifapi_netif_common(n, netif_set_link_down, NULL)
 
+#if LWIP_TCPIP_CORE_LOCKING
+#define ETHIF_LWIP_LOCK()   do { if (sys_mutex_valid(&lock_tcpip_core)) LOCK_TCPIP_CORE(); } while (0)
+#define ETHIF_LWIP_UNLOCK() do { if (sys_mutex_valid(&lock_tcpip_core)) UNLOCK_TCPIP_CORE(); } while (0)
+#else
+#define ETHIF_LWIP_LOCK()   do {} while (0)
+#define ETHIF_LWIP_UNLOCK() do {} while (0)
+#endif
+
 #ifndef RT_LWIP_ETHTHREAD_PRIORITY
     #define RT_ETHERNETIF_THREAD_PREORITY   0x90
 #else
@@ -135,13 +143,17 @@ static struct rt_thread eth_tx_thread;
 
 static int lwip_netdev_set_up(struct netdev *netif)
 {
+    ETHIF_LWIP_LOCK();
     netif_set_up((struct netif *)netif->user_data);
+    ETHIF_LWIP_UNLOCK();
     return ERR_OK;
 }
 
 static int lwip_netdev_set_down(struct netdev *netif)
 {
+    ETHIF_LWIP_LOCK();
     netif_set_down((struct netif *)netif->user_data);
+    ETHIF_LWIP_UNLOCK();
     return ERR_OK;
 }
 
@@ -150,6 +162,7 @@ static int lwip_netdev_set_down(struct netdev *netif)
 #endif
 static int lwip_netdev_set_addr_info(struct netdev *netif, ip_addr_t *ip_addr, ip_addr_t *netmask, ip_addr_t *gw)
 {
+    ETHIF_LWIP_LOCK();
     if (ip_addr && netmask && gw)
     {
         netif_set_addr((struct netif *)netif->user_data, ip_2_ip4(ip_addr), ip_2_ip4(netmask), ip_2_ip4(gw));
@@ -171,6 +184,7 @@ static int lwip_netdev_set_addr_info(struct netdev *netif, ip_addr_t *ip_addr, i
             netif_set_gw((struct netif *)netif->user_data, ip_2_ip4(gw));
         }
     }
+    ETHIF_LWIP_UNLOCK();
 
     return ERR_OK;
 }
@@ -198,6 +212,7 @@ static int lwip_netdev_set_dhcp(struct netdev *netif, rt_bool_t is_enabled)
 {
     netdev_low_level_set_dhcp_status(netif, is_enabled);
 
+    ETHIF_LWIP_LOCK();
     if (RT_TRUE == is_enabled)
     {
         dhcp_start((struct netif *)netif->user_data);
@@ -206,6 +221,7 @@ static int lwip_netdev_set_dhcp(struct netdev *netif, rt_bool_t is_enabled)
     {
         dhcp_stop((struct netif *)netif->user_data);
     }
+    ETHIF_LWIP_UNLOCK();
 
     return ERR_OK;
 }
@@ -320,7 +336,9 @@ void lwip_netdev_netstat(struct netdev *netif)
 
 static int lwip_netdev_set_default(struct netdev *netif)
 {
+    ETHIF_LWIP_LOCK();
     netif_set_default((struct netif *)netif->user_data);
+    ETHIF_LWIP_UNLOCK();
     return ERR_OK;
 }
 
@@ -658,12 +676,14 @@ void eth_device_deinit(struct eth_device *dev)
 {
     struct netif *netif = dev->netif;
 
+    ETHIF_LWIP_LOCK();
 #if LWIP_DHCP
     dhcp_stop(netif);
     dhcp_cleanup(netif);
 #endif
     netif_set_down(netif);
     netif_remove(netif);
+    ETHIF_LWIP_UNLOCK();
 #ifdef RT_USING_NETDEV
     netdev_del(netif);
 #endif
@@ -1033,7 +1053,7 @@ void set_if(char *netif_name, char *ip_addr, char *gw_addr, char *nm_addr)
     ip4_addr_t addr;
 #endif /* LWIP_VERSION_MAJOR == 1U */
 
-    struct netif *netif = netif_list;
+    struct netif *netif;
 
     if (strlen(netif_name) > sizeof(netif->name))
     {
@@ -1041,6 +1061,8 @@ void set_if(char *netif_name, char *ip_addr, char *gw_addr, char *nm_addr)
         return;
     }
 
+    ETHIF_LWIP_LOCK();
+    netif = netif_list;
     while (netif != RT_NULL)
     {
         if (strncmp(netif_name, netif->name, sizeof(netif->name)) == 0)
@@ -1049,6 +1071,7 @@ void set_if(char *netif_name, char *ip_addr, char *gw_addr, char *nm_addr)
         netif = netif->next;
         if (netif == RT_NULL)
         {
+            ETHIF_LWIP_UNLOCK();
             rt_kprintf("network interface: %s not found!\r\n", netif_name);
             return;
         }
@@ -1078,6 +1101,7 @@ void set_if(char *netif_name, char *ip_addr, char *gw_addr, char *nm_addr)
     {
         netif_set_netmask(netif, ip);
     }
+    ETHIF_LWIP_UNLOCK();
 }
 
 #ifdef RT_USING_FINSH

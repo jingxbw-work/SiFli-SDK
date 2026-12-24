@@ -140,7 +140,11 @@ static void netif_set_connected(void *parameter)
             LOG_D("F:%s L:%d dhcp start run", __FUNCTION__, __LINE__);
             netifapi_netif_common(eth_dev->netif, netif_set_link_up, NULL);
 #ifdef RT_LWIP_DHCP
+#if LWIP_NETIF_API
+            netifapi_dhcp_start(eth_dev->netif);
+#else
             dhcp_start(eth_dev->netif);
+#endif
 #endif
             rt_timer_start(&lwip_prot->timer);
         }
@@ -172,9 +176,15 @@ static void netif_set_connected(void *parameter)
             netifapi_netif_common(eth_dev->netif, netif_set_link_down, NULL);
 #ifdef RT_LWIP_DHCP
             {
+#if LWIP_NETIF_API
+                ip4_addr_t ip_addr = { 0 };
+                netifapi_dhcp_stop(eth_dev->netif);
+                netifapi_netif_set_addr(eth_dev->netif, &ip_addr, &ip_addr, &ip_addr);
+#else
                 ip_addr_t ip_addr = { 0 };
                 dhcp_stop(eth_dev->netif);
                 netif_set_addr(eth_dev->netif, &ip_addr, &ip_addr, &ip_addr);
+#endif
             }
 #endif
             rt_timer_stop(&lwip_prot->timer);
@@ -458,7 +468,11 @@ static struct rt_wlan_prot *rt_wlan_lwip_protocol_register(struct rt_wlan_prot *
         rt_timer_init(&lwip_prot->timer, timer_name, timer_callback, wlan, rt_tick_from_millisecond(1000),
                       RT_TIMER_FLAG_SOFT_TIMER | RT_TIMER_FLAG_ONE_SHOT);
     }
+#if LWIP_NETIF_API
+    netifapi_netif_set_up(eth->netif);
+#else
     netif_set_up(eth->netif);
+#endif
     LOG_I("eth device init ok name:%s", eth_name);
 
     return &lwip_prot->prot;
