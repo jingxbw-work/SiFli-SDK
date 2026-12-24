@@ -3968,13 +3968,22 @@ static audio_client_t audio_client_init(audio_type_t audio_type, audio_rwflag_t 
 
     RT_ASSERT(audio_type < AUDIO_TYPE_NUMBER);
     audio_client_t handle = audio_mem_calloc(1, sizeof(struct audio_client_base_t));
-    RT_ASSERT(handle);
+    if (!handle)
+    {
+        LOG_E("audio_open alloc client failed");
+        return NULL;
+    }
     handle->cache_samplerate = parameter->write_samplerate;
     handle->cache_ch = parameter->write_channnel_num;
     handle->device_specified = device;
     handle->device_using = AUDIO_DEVICE_NONE;
     handle->api_event = rt_event_create("audcli", RT_IPC_FLAG_FIFO);
-    RT_ASSERT(handle->api_event);
+    if (!handle->api_event)
+    {
+        LOG_E("audio_open create api_event failed");
+        audio_mem_free(handle);
+        return NULL;
+    }
     tx_ring_size = parameter->write_cache_size;
     if (audio_type == AUDIO_TYPE_BT_VOICE)
     {
@@ -3983,13 +3992,41 @@ static audio_client_t audio_client_init(audio_type_t audio_type, audio_rwflag_t 
     else
     {
 #if SOFTWARE_TX_MIX_ENABLE
-        uint32_t resampled_ring_size;
-        float size = (float)tx_ring_size * 96000.0f / parameter->write_samplerate + 2048;
-        resampled_ring_size = (uint32_t)size ;
-        if (hfp_with_xiaozhi) resampled_ring_size = 4000;
-        tx_ring_size = resampled_ring_size;
-        LOG_I("audio resamped cache size=%d", tx_ring_size);
+        if (parameter->write_samplerate == 0)
+        {
+            if (rwflag & AUDIO_TX)
+            {
+                LOG_E("audio_open invalid write_samplerate=0");
+                rt_event_delete(handle->api_event);
+                audio_mem_free(handle);
+                return NULL;
+            }
+        }
+        else
+        {
+            uint32_t resampled_ring_size;
+            float size = (float)tx_ring_size * 96000.0f / (float)parameter->write_samplerate + 2048.0f;
+            if (!(size > 0.0f) || size > (float)(0x7fffffffU - RT_ALIGN_SIZE))
+            {
+                LOG_E("audio_open invalid resampled cache size (cache=%u sr=%u)",
+                      (unsigned)tx_ring_size, (unsigned)parameter->write_samplerate);
+                rt_event_delete(handle->api_event);
+                audio_mem_free(handle);
+                return NULL;
+            }
+            resampled_ring_size = (uint32_t)size;
+            if (hfp_with_xiaozhi) resampled_ring_size = 4000;
+            tx_ring_size = resampled_ring_size;
+            LOG_I("audio resamped cache size=%d", tx_ring_size);
+        }
 #endif
+    }
+    if (tx_ring_size > (0x7fffffffU - RT_ALIGN_SIZE))
+    {
+        LOG_E("audio_open cache size overflow=%u", (unsigned)tx_ring_size);
+        rt_event_delete(handle->api_event);
+        audio_mem_free(handle);
+        return NULL;
     }
     if (tx_ring_size < TX_DMA_SIZE * 2 + RT_ALIGN_SIZE)
     {
@@ -4002,7 +4039,13 @@ static audio_client_t audio_client_init(audio_type_t audio_type, audio_rwflag_t 
     handle->audio_type  = audio_type;
     handle->rw_flag     = rwflag;
     handle->ring_pool   = audio_mem_calloc(1, tx_ring_size + RT_ALIGN_SIZE);
-    RT_ASSERT(handle->ring_pool);
+    if (!handle->ring_pool)
+    {
+        LOG_E("audio_open alloc ring_pool=%u failed", (unsigned)(tx_ring_size + RT_ALIGN_SIZE));
+        rt_event_delete(handle->api_event);
+        audio_mem_free(handle);
+        return NULL;
+    }
     rt_ringbuffer32_init(&handle->ring_buf, handle->ring_pool, tx_ring_size);
 
     //todo, if rxflag has RD flag, alloc record ring buffer, now BT use other way to record
@@ -4046,7 +4089,15 @@ static audio_client_t audio_client_init(audio_type_t audio_type, audio_rwflag_t 
     {
         memcpy(&handle->parameter, parameter, sizeof(audio_parameter_t));
         audio_server_cmt_t *cmd = audio_mem_calloc(1, sizeof(audio_server_cmt_t));
-        RT_ASSERT(cmd);
+        if (!cmd)
+        {
+            unlock();
+            LOG_E("audio_open alloc cmd failed");
+            audio_mem_free(handle->ring_pool);
+            rt_event_delete(handle->api_event);
+            audio_mem_free(handle);
+            return NULL;
+        }
         cmd->cmd = AUDIO_CMD_OPEN;
         cmd->client = handle;
         rt_slist_append(&g_server.command_slist, &cmd->snode);
