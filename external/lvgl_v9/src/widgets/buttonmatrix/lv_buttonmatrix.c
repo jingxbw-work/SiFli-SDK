@@ -669,6 +669,15 @@ static void draw_main(lv_event_t * e)
         btn_area.x2 += area_obj.x1;
         btn_area.y2 += area_obj.y1;
 
+        int32_t btn_height = lv_area_get_height(&btn_area);
+        if((btn_state & LV_STATE_PRESSED) && (btnm->ctrl_bits[btn_i] & LV_BUTTONMATRIX_CTRL_POPOVER)) {
+            /*Push up the upper boundary of the btn area to create the popover*/
+            btn_area.y1 -= btn_height;
+        }
+
+        /*Skip buttons completely outside the current clip area*/
+        if(!lv_area_is_on(&btn_area, &layer->_clip_area)) continue;
+
         /*Set up the draw descriptors*/
         if(btn_state == LV_STATE_DEFAULT) {
             lv_memcpy(&draw_rect_dsc_act, &draw_rect_dsc_def, sizeof(lv_draw_rect_dsc_t));
@@ -701,13 +710,6 @@ static void draw_main(lv_event_t * e)
             if(btn_area.x2 == obj->coords.x2 - pright) draw_rect_dsc_act.border_side &= ~LV_BORDER_SIDE_RIGHT;
             if(btn_area.y1 == obj->coords.y1 + ptop) draw_rect_dsc_act.border_side &= ~LV_BORDER_SIDE_TOP;
             if(btn_area.y2 == obj->coords.y2 - pbottom) draw_rect_dsc_act.border_side &= ~LV_BORDER_SIDE_BOTTOM;
-        }
-
-        int32_t btn_height = lv_area_get_height(&btn_area);
-
-        if((btn_state & LV_STATE_PRESSED) && (btnm->ctrl_bits[btn_i] & LV_BUTTONMATRIX_CTRL_POPOVER)) {
-            /*Push up the upper boundary of the btn area to create the popover*/
-            btn_area.y1 -= btn_height;
         }
 
         /*Draw the background*/

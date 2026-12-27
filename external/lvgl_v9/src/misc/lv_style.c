@@ -304,26 +304,33 @@ bool lv_style_remove_prop(lv_style_t * style, lv_style_prop_t prop)
         if(old_props[i] == prop) {
             lv_style_value_t * old_values = (lv_style_value_t *)style->values_and_props;
 
-            size_t size = (style->prop_cnt - 1) * (sizeof(lv_style_value_t) + sizeof(lv_style_prop_t));
-            uint8_t * new_values_and_props = lv_malloc(size);
-            if(new_values_and_props == NULL) {
-                LV_PROFILER_STYLE_END;
-                return false;
+            size_t entry_size = sizeof(lv_style_value_t) + sizeof(lv_style_prop_t);
+            uint32_t new_cnt = style->prop_cnt - 1;
+            uint8_t * new_values_and_props = NULL;
+            if(new_cnt > 0) {
+                size_t alloc_cnt = (new_cnt + 7u) & ~7u;
+                new_values_and_props = lv_malloc(alloc_cnt * entry_size);
+                if(new_values_and_props == NULL) {
+                    LV_PROFILER_STYLE_END;
+                    return false;
+                }
             }
 
             style->values_and_props = new_values_and_props;
             style->prop_cnt--;
 
-            tmp = new_values_and_props + style->prop_cnt * sizeof(lv_style_value_t);
-            uint8_t * new_props = (uint8_t *)tmp;
-            lv_style_value_t * new_values = (lv_style_value_t *)new_values_and_props;
+            if(new_values_and_props != NULL) {
+                tmp = new_values_and_props + style->prop_cnt * sizeof(lv_style_value_t);
+                uint8_t * new_props = (uint8_t *)tmp;
+                lv_style_value_t * new_values = (lv_style_value_t *)new_values_and_props;
 
-            uint32_t j;
-            for(i = j = 0; j <= style->prop_cnt;
-                j++) { /*<=: because prop_cnt already reduced but all the old props. needs to be checked.*/
-                if(old_props[j] != prop) {
-                    new_values[i] = old_values[j];
-                    new_props[i++] = old_props[j];
+                uint32_t j;
+                for(i = j = 0; j <= style->prop_cnt;
+                    j++) { /*<=: because prop_cnt already reduced but all the old props. needs to be checked.*/
+                    if(old_props[j] != prop) {
+                        new_values[i] = old_values[j];
+                        new_props[i++] = old_props[j];
+                    }
                 }
             }
 
@@ -363,14 +370,20 @@ void lv_style_set_prop(lv_style_t * style, lv_style_prop_t prop, lv_style_value_
         }
     }
 
-    size_t size = (style->prop_cnt + 1) * (sizeof(lv_style_value_t) + sizeof(lv_style_prop_t));
-    uint8_t * values_and_props = lv_realloc(style->values_and_props, size);
-    if(values_and_props == NULL) {
-        LV_PROFILER_STYLE_END;
-        return;
+    /* Grow local/dynamic style arrays in 8-property chunks to eliminate O(N^2)
+     * realloc+copy+free churn during widget creation. */
+    size_t old_alloc_cnt = style->values_and_props ? ((size_t)(style->prop_cnt + 7u) & ~7u) : 0u;
+    size_t new_alloc_cnt = ((size_t)(style->prop_cnt + 1u) + 7u) & ~7u;
+    uint8_t * values_and_props = (uint8_t *)style->values_and_props;
+    if(new_alloc_cnt != old_alloc_cnt) {
+        size_t size = new_alloc_cnt * (sizeof(lv_style_value_t) + sizeof(lv_style_prop_t));
+        values_and_props = lv_realloc(style->values_and_props, size);
+        if(values_and_props == NULL) {
+            LV_PROFILER_STYLE_END;
+            return;
+        }
+        style->values_and_props = values_and_props;
     }
-
-    style->values_and_props = values_and_props;
 
     props = values_and_props + style->prop_cnt * sizeof(lv_style_value_t);
     /*Shift all props to make place for the value before them*/

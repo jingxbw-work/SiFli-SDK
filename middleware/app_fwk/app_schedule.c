@@ -1684,7 +1684,12 @@ static uint32_t schedule_subpage(void)
                 case GUI_APP_MSG_ONSTART:
                 {
                     screen_t old_scr;
-
+#if defined(PKG_USING_LITTLEVGL2RTT) && defined(LVGL_V9)
+                    /* Suppress throwaway invalidations while building the off-screen
+                     * widget tree; ONRESUME loads and invalidates cur_page->scr once. */
+                    lv_display_t *onstart_disp = lv_display_get_default();
+                    if (onstart_disp) lv_display_enable_invalidation(onstart_disp, false);
+#endif
                     /*create new scr and load it,and app can create ui in function onstart*/
                     old_scr = port_app_sche_get_act_scr();
                     cur_page->scr = port_app_sche_create_scr();
@@ -1695,6 +1700,9 @@ static uint32_t schedule_subpage(void)
                         util it's onresume
                     */
                     port_app_sche_load_scr(old_scr);
+#if defined(PKG_USING_LITTLEVGL2RTT) && defined(LVGL_V9)
+                    if (onstart_disp) lv_display_enable_invalidation(onstart_disp, true);
+#endif
 
                     cur_page->state = page_st_started;
                 }
