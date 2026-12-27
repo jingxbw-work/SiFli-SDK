@@ -15,6 +15,9 @@
 #include "dlelf.h"
 
 #include <dfs_posix.h>
+#ifdef BSP_USING_PSRAM
+#include <mem_section.h>
+#endif
 
 #define DBG_TAG    "DLMD"
 #define DBG_LVL    DBG_INFO
@@ -24,6 +27,51 @@ static struct rt_module_symtab *_rt_module_symtab_begin = RT_NULL;
 static struct rt_module_symtab *_rt_module_symtab_end   = RT_NULL;
 /* extended symbol resolver */
 static dlmodule_symbol_resolver dlmodule_ex_sym_resolver;
+
+#define RT_SYMTAB_HASH_BITS 12u
+#define RT_SYMTAB_HASH_SIZE (1u << RT_SYMTAB_HASH_BITS)
+#define RT_SYMTAB_HASH_MASK (RT_SYMTAB_HASH_SIZE - 1u)
+#ifdef BSP_USING_PSRAM
+L2_RET_BSS_SECT_BEGIN(dlmodule_symhash)
+static rt_uint16_t _rt_symtab_hash[RT_SYMTAB_HASH_SIZE] L2_RET_BSS_SECT(dlmodule_symhash);
+L2_RET_BSS_SECT_END
+#else
+static rt_uint16_t _rt_symtab_hash[RT_SYMTAB_HASH_SIZE];
+#endif
+static rt_bool_t _rt_symtab_hash_ready = RT_FALSE;
+
+static rt_uint32_t _dlmodule_sym_hash(const char *s)
+{
+    rt_uint32_t h = 2166136261u;
+    while (*s)
+    {
+        h ^= (rt_uint8_t)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void _dlmodule_symtab_hash_build(void)
+{
+    _rt_symtab_hash_ready = RT_FALSE;
+    if (!_rt_module_symtab_begin || _rt_module_symtab_end <= _rt_module_symtab_begin)
+        return;
+    rt_uint32_t count = (rt_uint32_t)(_rt_module_symtab_end - _rt_module_symtab_begin);
+    /* Keep load factor <= 0.75 and indices within uint16_t (1..count). */
+    if (count == 0u || count > (RT_SYMTAB_HASH_SIZE * 3u) / 4u)
+        return;
+    rt_memset(_rt_symtab_hash, 0, sizeof(_rt_symtab_hash));
+    for (rt_uint32_t i = 0u; i < count; ++i)
+    {
+        const char *name = _rt_module_symtab_begin[i].name;
+        if (!name) continue;
+        rt_uint32_t slot = _dlmodule_sym_hash(name) & RT_SYMTAB_HASH_MASK;
+        while (_rt_symtab_hash[slot] != 0u)
+            slot = (slot + 1u) & RT_SYMTAB_HASH_MASK;
+        _rt_symtab_hash[slot] = (rt_uint16_t)(i + 1u);
+    }
+    _rt_symtab_hash_ready = RT_TRUE;
+}
 
 #if defined(__IAR_SYSTEMS_ICC__) /* for IAR compiler */
     #pragma section="RTMSymTab"
@@ -774,10 +822,13 @@ struct rt_dlmodule *dlmodule_load(const char *filename)
     /* increase module reference count */
     module->nref ++;
 
+    if (elf_module->e_type != ET_DYN)
+    {
 #ifdef PSRAM_CACHE_WB
-    mpu_dcache_clean(module->mem_space, module->mem_size);
+        mpu_dcache_clean(module->mem_space, module->mem_size);
 #endif /* PSRAM_CACHE_WB */
-    mpu_icache_invalidate(module->mem_space, module->mem_size);
+        mpu_icache_invalidate(module->mem_space, module->mem_size);
+    }
 
     /* set module initialization and cleanup function */
     module->init_func = dlsym(module, "module_init");
@@ -1075,18 +1126,41 @@ void dlmodule_exit(int ret_code)
     rt_exit_critical();
 }
 
-rt_uint32_t dlmodule_symbol_find(const char *sym_str)
+rt_uint32_t dlmodule_kernel_symbol_find(const char *sym_str)
 {
-    /* find in kernel symbol table */
-    struct rt_module_symtab *index;
+    if (!sym_str) return 0;
+    if (_rt_symtab_hash_ready)
+    {
+        rt_uint32_t slot = _dlmodule_sym_hash(sym_str) & RT_SYMTAB_HASH_MASK;
+        while (_rt_symtab_hash[slot] != 0u)
+        {
+            const struct rt_module_symtab *entry = &_rt_module_symtab_begin[_rt_symtab_hash[slot] - 1u];
+            if (rt_strcmp(entry->name, sym_str) == 0)
+                return (rt_uint32_t)entry->addr;
+            slot = (slot + 1u) & RT_SYMTAB_HASH_MASK;
+        }
+        return 0;
+    }
 
+    /* Fallback linear scan when hash table is not built */
+    struct rt_module_symtab *index;
     for (index = _rt_module_symtab_begin; index != _rt_module_symtab_end; index ++)
     {
         if (rt_strcmp(index->name, sym_str) == 0)
         {
-            //rt_kprintf("%s_1: %s %x\n", __func__, sym_str, (rt_uint32_t)index->addr);
             return (rt_uint32_t)index->addr;
         }
+    }
+    return 0;
+}
+
+rt_uint32_t dlmodule_symbol_find(const char *sym_str)
+{
+    /* find in kernel symbol table */
+    rt_uint32_t addr = dlmodule_kernel_symbol_find(sym_str);
+    if (addr != 0)
+    {
+        return addr;
     }
 
     RT_ASSERT(dlmodule_ex_sym_resolver);
@@ -1142,6 +1216,8 @@ int rt_system_dlmodule_init(void)
     _rt_module_symtab_begin = __section_begin("RTMSymTab");
     _rt_module_symtab_end   = __section_end("RTMSymTab");
 #endif
+
+    _dlmodule_symtab_hash_build();
 
     return 0;
 }

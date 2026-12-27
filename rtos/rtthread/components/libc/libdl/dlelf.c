@@ -179,6 +179,7 @@ rt_err_t dlmodule_load_shared_object(struct rt_dlmodule *module, void *module_pt
             return -RT_ENOMEM;
         }
         module->exec_mem_space = module->mem_space;
+        module->mem_size = module_size;
         /* zero all space */
         rt_memset(module->mem_space, 0, module_size);
         for (index = 0; index < elf_module->e_phnum; index++)
